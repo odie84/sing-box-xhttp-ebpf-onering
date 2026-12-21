@@ -1,0 +1,83 @@
+name: Build sing-box XHTTP + eBPF + OneRing (ARM64)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.0'
+
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y clang llvm libbpf-dev linux-libc-dev
+
+      - name: Clone Leadaxe/sing-box-lx, reF1nd/sing-box, and jhopan/singbox-onering
+        run: |
+          GH="https://github.com"
+          git clone --recurse-submodules "${GH}/Leadaxe/sing-box-lx.git" sb-src
+          git clone --depth 1 "${GH}/reF1nd/sing-box.git" ref1nd-src
+          git clone --depth 1 "${GH}/jhopan/singbox-onering.git" or-kit
+
+      - name: Integrate eBPF from reF1nd into Leadaxe
+        run: |
+          cd sb-src
+          go get https://github.com
+          find ../ref1nd-src -name "*ebpf*" | while read -r file; do
+            rel_path="${file#../ref1nd-src/}"
+            mkdir -p "$(dirname "$rel_path")"
+            cp -n "$file" "$rel_path"
+          done
+          go mod tidy
+
+      - name: Apply OneRing TLS patch from jhopan/singbox-onering
+        run: |
+          cp or-kit/onering.go sb-src/common/tls/onering.go
+          cd sb-src
+          if ! git apply ../or-kit/onering.patch 2>/dev/null; then
+            python3 - << 'EOF'
+          for fn in ["common/tls/std_client.go", "common/tls/utls_client.go"]:
+              s = open(fn).read()
+              target = "serverName = options.ServerName"
+              assert target in s, f"{target} tidak ditemukan di {fn}"
+              s = s.replace(
+                  target,
+                  target + '\n\t\tif real, _ := ParseOneRing(serverName); real != "" { serverName = real }',
+                  1
+              )
+              open(fn, "w").write(s)
+          EOF
+          fi
+          grep -rn "ParseOneRing" common/tls/
+
+      - name: Compile ARM64 binary
+        run: |
+          cd sb-src
+          MOD="github.com"
+          SB_VER=$(git describe --tags --abbrev=0 2>/dev/null | sed -E 's/-[0-9]+-g[0-9a-f]+//g' || echo "v1.14.9")
+          echo "SB_VER=${SB_VER}" >> $GITHUB_ENV
+          echo "RELEASE_TAG=${SB_VER}-lx-ebpf-onering" >> $GITHUB_ENV
+          
+          TAGS="with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_acme,with_dhcp,with_ebpf,with_xhttp,with_awg,with_lx_command,with_lx_chain,with_trusttunnel,with_purego,badlinkname,tfogo_checklinkname0"
+          
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build \
+            -tags "${TAGS}" \
+            -trimpath \
+            -ldflags="-checklinkname=0 -s -w -X ${MOD}/sagernet/sing-box/constant.Version=${SB_VER}-lx-ebpf-onering" \
+            -o ../sing-box-lx-ebpf-onering-linux-arm64 ./cmd/sing-box
+
+      - name: Publish to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: Sing-box-XHTTP-eBPF-Onering (AArch64 Standalone)
+          files: sing-box-lx-ebpf-onering-linux-arm64
+          make_latest: true
