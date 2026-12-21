@@ -69,16 +69,23 @@ jobs:
           fi
           grep -rn "ParseOneRing" common/tls/
 
-      - name: Fix err declaration in box.go
+            - name: Fix err declaration in box.go
         run: |
           cd sb-src
           python3 - << 'EOF'
-          s = open("box.go").read()
-          target = "func New(options Options) (*Box, error) {"
-          if target in s and "var err error" not in s.split(target)[1][:300]:
-              s = s.replace(target, target + "\n\tvar err error", 1)
-          open("box.go", "w").write(s)
+          lines = open("box.go").readlines()
+          new_lines = []
+          for idx, line in enumerate(lines, start=1):
+              if line.strip().startswith("func New(options Options)"):
+                  new_lines.append(line)
+                  new_lines.append("\tvar err error\n")
+              elif 145 <= idx <= 160 and "err :=" in line:
+                  new_lines.append(line.replace("err :=", "err =", 1))
+              else:
+                  new_lines.append(line)
+          open("box.go", "w").writelines(new_lines)
           EOF
+          sed -n '145,160p' box.go
 
       - name: Compile ARM64 binary
         run: |
