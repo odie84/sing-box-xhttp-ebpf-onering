@@ -43,9 +43,30 @@ jobs:
             cp -f "$file" "$rel_path"
           done
           
-          # 3. Timpa file protobuf daemon dari reF1nd agar definisi gRPC eBPF dikenali
-          cp -f ../ref1nd-src/daemon/started_service.pb.go daemon/started_service.pb.go
-          cp -f ../ref1nd-src/daemon/started_service_grpc.pb.go daemon/started_service_grpc.pb.go
+          # 3. Ekstrak definisi struct & method eBPF dari protobuf reF1nd ke protobuf Leadaxe tanpa menghapus isi asli Leadaxe
+          python3 - << 'EOF'
+          import re
+          
+          for pb_file in ["daemon/started_service.pb.go", "daemon/started_service_grpc.pb.go"]:
+              ref_code = open(f"../ref1nd-src/{pb_file}").read()
+              lx_code = open(pb_file).read()
+              
+              # Ambil seluruh blok kode (type, func, var) di reF1nd yang mengandung kata EBPF
+              blocks = re.findall(r'((?:type|func|var)\s+[^{;\n]*EBPF[^{;]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\})', ref_code)
+              
+              added = []
+              for b in blocks:
+                  # Ambil nama identifier utama agar tidak duplikat
+                  m = re.search(r'(?:type|var)\s+(\w+)|func\s+(?:\([^)]+\)\s*)?(\w+)', b)
+                  name = (m.group(1) or m.group(2)) if m else ""
+                  if name and name not in lx_code:
+                      added.append(b)
+              
+              if added:
+                  with open(pb_file, "a") as f:
+                      f.write("\n// --- Appended eBPF protobuf definitions from reF1nd ---\n")
+                      f.write("\n\n".join(added) + "\n")
+          EOF
           
           go mod tidy
 
