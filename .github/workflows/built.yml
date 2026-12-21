@@ -69,7 +69,7 @@ jobs:
           fi
           grep -rn "ParseOneRing" common/tls/
 
-            - name: Fix err declaration in box.go
+      - name: Fix err declaration in box.go
         run: |
           cd sb-src
           python3 - << 'EOF'
