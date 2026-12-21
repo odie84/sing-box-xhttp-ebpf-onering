@@ -29,24 +29,24 @@ jobs:
 
       - name: Integrate eBPF from reF1nd into Leadaxe
         run: |
-          # 1. Buat patch penuh dari commit eBPF di reF1nd/sing-box
-          cd ref1nd-src
-          EBPF_COMMIT=$(git log --all --grep="ebpf" -n 1 --format="%H")
-          if [ -z "$EBPF_COMMIT" ]; then
-            echo "Commit eBPF tidak ditemukan di reF1nd!"
-            exit 1
-          fi
-          git show "$EBPF_COMMIT" -- . ':!go.mod' ':!go.sum' > ../ebpf.patch
-
-          # 2. Terapkan patch eBPF ke Leadaxe/sing-box-lx (termasuk registrasi inbound & constant)
-          cd ../sb-src
-          git apply --3way --ignore-whitespace ../ebpf.patch || git apply --reject --ignore-whitespace ../ebpf.patch || true
-
-          # 3. Tarik modul sing-ebpf dari go.mod milik reF1nd
+          cd sb-src
+          # 1. Ambil modul sing-ebpf dari go.mod milik reF1nd
           EBPF_MOD=$(grep -E "sing-ebpf" ../ref1nd-src/go.mod | awk '{print $1"@"$2}' | head -n 1)
           if [ -n "$EBPF_MOD" ]; then
             go get "$EBPF_MOD"
           fi
+          
+          # 2. Salin semua file khusus *ebpf* dari reF1nd
+          find ../ref1nd-src -name "*ebpf*" | while read -r file; do
+            rel_path="${file#../ref1nd-src/}"
+            mkdir -p "$(dirname "$rel_path")"
+            cp -f "$file" "$rel_path"
+          done
+          
+          # 3. Timpa file protobuf daemon dari reF1nd agar definisi gRPC eBPF dikenali
+          cp -f ../ref1nd-src/daemon/started_service.pb.go daemon/started_service.pb.go
+          cp -f ../ref1nd-src/daemon/started_service_grpc.pb.go daemon/started_service_grpc.pb.go
+          
           go mod tidy
 
       - name: Apply OneRing TLS patch from jhopan/singbox-onering
@@ -72,18 +72,13 @@ jobs:
       - name: Fix err declaration in box.go
         run: |
           cd sb-src
-          echo "=== Isi box.go baris 135-165 sebelum fix ==="
-          sed -n '135,165p' box.go
           python3 - << 'EOF'
           s = open("box.go").read()
-          # Deklarasikan var err error tepat di awal fungsi New(options Options)
           target = "func New(options Options) (*Box, error) {"
           if target in s and "var err error" not in s.split(target)[1][:300]:
               s = s.replace(target, target + "\n\tvar err error", 1)
           open("box.go", "w").write(s)
           EOF
-          echo "=== Isi box.go baris 135-165 sesudah fix ==="
-          sed -n '135,165p' box.go
 
       - name: Compile ARM64 binary
         run: |
