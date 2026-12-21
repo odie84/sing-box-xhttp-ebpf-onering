@@ -24,25 +24,29 @@ jobs:
         run: |
           GH="https://github.com"
           git clone --recurse-submodules "${GH}/Leadaxe/sing-box-lx.git" sb-src
-          git clone --depth 1 "${GH}/reF1nd/sing-box.git" ref1nd-src
+          git clone "${GH}/reF1nd/sing-box.git" ref1nd-src
           git clone --depth 1 "${GH}/jhopan/singbox-onering.git" or-kit
 
       - name: Integrate eBPF from reF1nd into Leadaxe
         run: |
-          cd sb-src
-          # Ambil baris modul sing-ebpf yang persis dipakai di go.mod milik reF1nd
+          # 1. Buat patch penuh dari commit eBPF di reF1nd/sing-box
+          cd ref1nd-src
+          EBPF_COMMIT=$(git log --all --grep="ebpf" -n 1 --format="%H")
+          if [ -z "$EBPF_COMMIT" ]; then
+            echo "Commit eBPF tidak ditemukan di reF1nd!"
+            exit 1
+          fi
+          git show "$EBPF_COMMIT" -- . ':!go.mod' ':!go.sum' > ../ebpf.patch
+
+          # 2. Terapkan patch eBPF ke Leadaxe/sing-box-lx (termasuk registrasi inbound & constant)
+          cd ../sb-src
+          git apply --3way --ignore-whitespace ../ebpf.patch || git apply --reject --ignore-whitespace ../ebpf.patch || true
+
+          # 3. Tarik modul sing-ebpf dari go.mod milik reF1nd
           EBPF_MOD=$(grep -E "sing-ebpf" ../ref1nd-src/go.mod | awk '{print $1"@"$2}' | head -n 1)
           if [ -n "$EBPF_MOD" ]; then
             go get "$EBPF_MOD"
           fi
-          
-          # Salin file khusus eBPF dari reF1nd jika belum ada di Leadaxe
-          find ../ref1nd-src -name "*ebpf*" | while read -r file; do
-            rel_path="${file#../ref1nd-src/}"
-            mkdir -p "$(dirname "$rel_path")"
-            cp -n "$file" "$rel_path"
-          done
-          
           go mod tidy
 
       - name: Apply OneRing TLS patch from jhopan/singbox-onering
@@ -71,20 +75,20 @@ jobs:
           MOD="github.com"
           SB_VER=$(git describe --tags --abbrev=0 2>/dev/null | sed -E 's/-[0-9]+-g[0-9a-f]+//g' || echo "v1.14.9")
           echo "SB_VER=${SB_VER}" >> $GITHUB_ENV
-          echo "RELEASE_TAG=${SB_VER}-lx-ebpf-onering" >> $GITHUB_ENV
+          echo "RELEASE_TAG=${SB_VER}-ebpf-onering" >> $GITHUB_ENV
           
           TAGS="with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_acme,with_dhcp,with_ebpf,with_xhttp,with_awg,with_lx_command,with_lx_chain,with_trusttunnel,with_purego,badlinkname,tfogo_checklinkname0"
           
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build \
             -tags "${TAGS}" \
             -trimpath \
-            -ldflags="-checklinkname=0 -s -w -X ${MOD}/sagernet/sing-box/constant.Version=${SB_VER}-lx-ebpf-onering" \
-            -o ../sing-box-lx-ebpf-onering-linux-arm64 ./cmd/sing-box
+            -ldflags="-checklinkname=0 -s -w -X ${MOD}/sagernet/sing-box/constant.Version=${SB_VER}-ebpf-onering" \
+            -o ../sing-box-ebpf-onering-linux-arm64 ./cmd/sing-box
 
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: Sing-box-XHTTP-eBPF-Onering (AArch64 Standalone)
-          files: sing-box-lx-ebpf-onering-linux-arm64
+          files: sing-box-ebpf-onering-linux-arm64
           make_latest: true
