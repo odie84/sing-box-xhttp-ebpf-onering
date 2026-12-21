@@ -30,12 +30,19 @@ jobs:
       - name: Integrate eBPF from reF1nd into Leadaxe
         run: |
           cd sb-src
-          go get https://github.com
+          # Ambil baris modul sing-ebpf yang persis dipakai di go.mod milik reF1nd
+          EBPF_MOD=$(grep -E "sing-ebpf" ../ref1nd-src/go.mod | awk '{print $1"@"$2}' | head -n 1)
+          if [ -n "$EBPF_MOD" ]; then
+            go get "$EBPF_MOD"
+          fi
+          
+          # Salin file khusus eBPF dari reF1nd jika belum ada di Leadaxe
           find ../ref1nd-src -name "*ebpf*" | while read -r file; do
             rel_path="${file#../ref1nd-src/}"
             mkdir -p "$(dirname "$rel_path")"
             cp -n "$file" "$rel_path"
           done
+          
           go mod tidy
 
       - name: Apply OneRing TLS patch from jhopan/singbox-onering
