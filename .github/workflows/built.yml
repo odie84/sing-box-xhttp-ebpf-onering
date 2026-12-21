@@ -43,33 +43,58 @@ jobs:
             cp -f "$file" "$rel_path"
           done
           
-          # 3. Ekstrak definisi struct & method eBPF dari protobuf reF1nd ke protobuf Leadaxe tanpa menghapus isi asli Leadaxe
+          # 3. Ekstrak definisi struct & method eBPF dari protobuf reF1nd
           python3 - << 'EOF'
           import re
-          
           for pb_file in ["daemon/started_service.pb.go", "daemon/started_service_grpc.pb.go"]:
               ref_code = open(f"../ref1nd-src/{pb_file}").read()
               lx_code = open(pb_file).read()
-              
-              # Ambil seluruh blok kode (type, func, var) di reF1nd yang mengandung kata EBPF
               blocks = re.findall(r'((?:type|func|var)\s+[^{;\n]*EBPF[^{;]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\})', ref_code)
-              
               added = []
               for b in blocks:
-                  # Ambil nama identifier utama agar tidak duplikat
                   m = re.search(r'(?:type|var)\s+(\w+)|func\s+(?:\([^)]+\)\s*)?(\w+)', b)
                   name = (m.group(1) or m.group(2)) if m else ""
                   if name and name not in lx_code:
                       added.append(b)
-              
               if added:
                   with open(pb_file, "a") as f:
                       f.write("\n// --- Appended eBPF protobuf definitions from reF1nd ---\n")
                       f.write("\n\n".join(added) + "\n")
           EOF
-          
-          go mod tidy
 
+          # 4. Cek & daftarkan inbound ebpf di registry (include/, constant/, option/)
+          echo "=== Mencari referensi ebpf di include/, constant/, option/ reF1nd ==="
+          grep -rn -i "ebpf" ../ref1nd-src/include/ ../ref1nd-src/constant/ ../ref1nd-src/option/ || true
+
+          python3 - << 'EOF'
+          import glob, os
+
+          # Daftarkan import / registry inbound ebpf dari include/*.go milik reF1nd
+          for ref_file in glob.glob("../ref1nd-src/include/*.go"):
+              fname = os.path.basename(ref_file)
+              lx_file = f"include/{fname}"
+              if not os.path.exists(lx_file):
+                  continue
+              ref_lines = open(ref_file).readlines()
+              lx_text = open(lx_file).read()
+              
+              # Cari baris import atau registrasi yang menyebut ebpf di reF1nd
+              ebpf_lines = [l for l in ref_lines if "ebpf" in l.lower() and l.strip() not in lx_text]
+              if ebpf_lines:
+                  print(f"Menyuntikkan ke {lx_file}:", ebpf_lines)
+                  # Sisipkan ke blok import jika berupa path import
+                  for el in ebpf_lines:
+                      if '"' in el and "import (" in lx_text:
+                          lx_text = lx_text.replace("import (\n", "import (\n" + el, 1)
+                      elif "inboundRegistry" in lx_text or "Register" in lx_text:
+                          # Sisipkan tepat sebelum kurung tutup fungsi registrasi terakhir
+                          idx = lx_text.rfind("}")
+                          if idx != -1:
+                              lx_text = lx_text[:idx] + el + lx_text[idx:]
+                  open(lx_file, "w").write(lx_text)
+          EOF
+
+          go mod tidy
       - name: Apply OneRing TLS patch from jhopan/singbox-onering
         run: |
           cp or-kit/onering.go sb-src/common/tls/onering.go
