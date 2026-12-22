@@ -46,7 +46,6 @@ jobs:
       - name: Integrate eBPF from reF1nd into Leadaxe
         run: |
           cd sb-src
-          # Kunci di rilis stabil v1.14.10-lx.59 agar 100% cocok dengan basis v1.14 reF1nd & gVisor
           git checkout v1.14.10-lx.59
           echo "UPSTREAM_VER=v1.14.10-lx.59" >> $GITHUB_ENV
 
@@ -63,54 +62,35 @@ jobs:
           cd ../sb-src
           git apply --3way --ignore-whitespace ../ebpf.patch || git apply --reject --ignore-whitespace ../ebpf.patch || true
 
-          # 3. Kembalikan file gRPC daemon GUI ke bawaan Leadaxe agar tidak bentrok tipe Protobuf
+          # 3. Kembalikan file gRPC daemon GUI & hapus CLI diagnostik eBPF agar tidak bentrok
           git checkout HEAD -- daemon/started_service.pb.go daemon/started_service_grpc.pb.go 2>/dev/null || true
           rm -f daemon/started_service_ebpf.go cmd/sing-box/cmd_api_ebpf.go
 
-          # 4. Perbaiki deklarasi 'err' di box.go jika terhapus/bentrok akibat patch
+          # 4. Bersihkan konflik box.go, pastikan deklarasi 'err', dan cetak isi sekitar eBPF untuk verifikasi
           python3 - << 'EOF'
           import re
 
-          sb_box = open("box.go").read()
-          ref_box = open("../ref1nd-src/box.go").read()
+          s = open("box.go").read()
+          # Ambil sisi incoming/kedua blok dari conflict marker tanpa menghilangkan baris kode
+          s = re.sub(r'<<<<<<< HEAD\n(.*?)\n=======\n(.*?)\n>>>>>>> .*?\n', r'\1\n\2\n', s, flags=re.DOTALL)
 
-          # Hapus sisa conflict marker jika ada
-          sb_box = re.sub(r'<<<<<<< HEAD\n(.*?)\n=======\n(.*?)\n>>>>>>> .*?\n', r'\1\n', sb_box, flags=re.DOTALL)
+          lines = s.splitlines()
+          # Hapus duplikasi baris kosong atau import ganda jika ada, lalu pastikan var err error ada sebelum baris 150
+          for i, line in enumerate(lines):
+              if "err =" in line and 130 < i < 165:
+                  block = "\n".join(lines[max(0, i-15):i])
+                  if "err :=" not in block and "var err error" not in block:
+                      lines.insert(i, "\tvar err error")
+                  break
 
-          # Cari semua baris/blok yang mengandung 'ebpf' atau 'EBPF' di ref1nd-src/box.go
-          ref_lines = ref_box.splitlines()
-          sb_lines = sb_box.splitlines()
-
-          # Cek import ebpf di box.go
-          for line in ref_lines:
-              if "ebpf" in line.lower() and "sagernet" in line and line not in sb_box:
-                  sb_box = sb_box.replace('"https://github.com"', '"https://github.com"\n' + line, 1)
-
-          # Ambil fungsi/hook eBPF yang ada di ref1nd-src/box.go namun hilang di sb-src/box.go
-          # Khususnya pemanggilan register/init eBPF sebelum inbound.Start() dan defer/close
-          sb_lines = sb_box.splitlines()
-          for idx, rline in enumerate(ref_lines):
-              if ("ebpf" in rline.lower() or "selfbypass" in rline.lower()) and not rline.strip().startswith("//") and "sagernet" not in rline:
-                  clean_r = rline.strip()
-                  if clean_r and clean_r not in sb_box:
-                      # Cari baris jangkar (anchor) 1 baris sebelum atau sesudah di ref1nd-src/box.go
-                      anchor_prev = ref_lines[idx - 1].strip() if idx > 0 else ""
-                      anchor_next = ref_lines[idx + 1].strip() if idx + 1 < len(ref_lines) else ""
-                      inserted = False
-                      for s_idx, sline in enumerate(sb_lines):
-                          if anchor_prev and anchor_prev == sline.strip():
-                              sb_lines.insert(s_idx + 1, rline)
-                              inserted = True
-                              break
-                          elif anchor_next and anchor_next == sline.strip():
-                              sb_lines.insert(s_idx, rline)
-                              inserted = True
-                              break
-                      if not inserted:
-                          print(f"PERINGATAN: Baris eBPF tidak menemukan anchor otomatis: {rline}")
-
-          open("box.go", "w").write("\n".join(sb_lines) + "\n")
+          open("box.go", "w").write("\n".join(lines) + "\n")
           EOF
+
+          # Tampilkan konteks eBPF di box.go milik ref1nd dan sb-src di log Actions
+          echo "=== REF1ND box.go ==="
+          grep -n -C 8 -i "ebpf" ../ref1nd-src/box.go || true
+          echo "=== SB-SRC box.go ==="
+          grep -n -C 8 -i "ebpf" box.go || true
 
           # 5. Tarik modul sing-ebpf dan rapikan go.mod
           EBPF_MOD=$(grep -E "sing-ebpf" ../ref1nd-src/go.mod | awk '{print $1"@"$2}' | head -n 1)
