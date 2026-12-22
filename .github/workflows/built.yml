@@ -1,4 +1,4 @@
-name: Build sing-box + eBPF + OneRing (ARM64)
+name: Build sing-box + eBPF + XHTTP + OneRing (ARM64)
 
 on:
   push:
@@ -39,7 +39,7 @@ jobs:
             git checkout "$EBPF_REF"
           fi
 
-          # 2. Salin paket transport/v2rayxhttp beserta seluruh paket helper common/* dari Leadaxe
+          # 2. Salin paket transport/v2rayxhttp beserta seluruh paket helper dari Leadaxe
           mkdir -p transport/v2rayxhttp
           cp -rf ../lx-src/transport/v2rayxhttp/* transport/v2rayxhttp/
           for helper in badh2 lxdatagram lxsniffguard lxtrace; do
@@ -53,11 +53,13 @@ jobs:
           cp -f ../lx-src/common/dialer/*lx*.go common/dialer/ 2>/dev/null || true
           rm -f common/dialer/conntest_lx.go
 
-          # 3. Tambahkan V2RayTransportTypeXHTTP, opsi XHTTP, dan daftarkan di transport/v2ray
+          # 3. Daftarkan V2RayTransportTypeXHTTP, opsi XHTTP, helper QUIC, dan client transport
           python3 - << 'EOF'
           import glob, os, re, shutil
 
-          # A. constant/v2ray.go
+          GH_PREFIX = "github.com"
+
+          # A. Tambahkan V2RayTransportTypeXHTTP = "xhttp" ke constant/v2ray.go
           cfile = "constant/v2ray.go"
           cs = open(cfile).read()
           if "V2RayTransportTypeXHTTP" not in cs:
@@ -70,7 +72,7 @@ jobs:
               assert n == 1, "Gagal menambahkan V2RayTransportTypeXHTTP ke constant/v2ray.go"
               open(cfile, "w").write(cs)
 
-          # B. option/v2ray_transport.go, option/*xhttp*.go, dan option/*sniff_guard*.go
+          # B. Salin option/v2ray_transport.go, option/*xhttp*.go, dan option/*sniff_guard*.go
           shutil.copy("../lx-src/option/v2ray_transport.go", "option/v2ray_transport.go")
           for opt_file in glob.glob("../lx-src/option/*xhttp*.go") + glob.glob("../lx-src/option/*sniff_guard*.go"):
               shutil.copy(opt_file, "option/")
@@ -81,29 +83,30 @@ jobs:
               with open("option/lx_sniff_guard.go", "a") as f:
                   f.write("\ntype LXResolved struct {\n\tSniffGuard LXSniffGuardResolved\n}\n")
 
-          # D. Sesuaikan transport/v2rayxhttp/http3.go untuk API TLS sing-box v1.15
+          # C. Salin helper STDConfigForQUIC dari Leadaxe/common/tls ke common/tls/quic_lx.go
           for tls_f in glob.glob("../lx-src/common/tls/*.go"):
               txt = open(tls_f).read()
               if "func STDConfigForQUIC" in txt:
-                  # Ekstrak fungsi STDConfigForQUIC & ErrECHOverQUIC jika belum ada
                   m_fn = re.search(r'(func STDConfigForQUIC\(.*?^\})', txt, flags=re.MULTILINE | re.DOTALL)
                   if m_fn:
-                      extra = "package tls\n\nimport (\n\t\"crypto/tls\"\n\tE \"https://github.com\"\n)\n\n"
-                      if "ErrECHOverQUIC" not in (open("common/tls/quic.go").read() if os.path.exists("common/tls/quic.go") else ""):
+                      pkg_exc = GH_PREFIX + "/sagernet/sing/common/exceptions"
+                      extra = f'package tls\n\nimport (\n\t"crypto/tls"\n\n\tE "{pkg_exc}"\n)\n\n'
+                      quic_existing = open("common/tls/quic.go").read() if os.path.exists("common/tls/quic.go") else ""
+                      if "ErrECHOverQUIC" not in quic_existing:
                           extra += 'var ErrECHOverQUIC = E.New("ECH is not supported over QUIC")\n\n'
                       with open("common/tls/quic_lx.go", "w") as f:
                           f.write(extra + m_fn.group(1) + "\n")
                       print("Generated common/tls/quic_lx.go with STDConfigForQUIC")
                   break
 
-          # E. Ganti register.go (v1.14 RegisterClient) dengan registrasi langsung di transport/v2ray/transport.go (v1.15)
+          # D. Hapus register.go lama (v1.14) dan daftarkan langsung di transport/v2ray/transport.go (v1.15)
           if os.path.exists("transport/v2rayxhttp/register.go"):
               os.remove("transport/v2rayxhttp/register.go")
 
           v2_file = "transport/v2ray/transport.go"
           if os.path.exists(v2_file):
               v2 = open(v2_file).read()
-              pkg_xhttp = "github.com" + "/sagernet/sing-box/transport/v2rayxhttp"
+              pkg_xhttp = GH_PREFIX + "/sagernet/sing-box/transport/v2rayxhttp"
               if pkg_xhttp not in v2:
                   v2 = v2.replace("import (", f'import (\n\t"{pkg_xhttp}"', 1)
               if "V2RayTransportTypeXHTTP" not in v2:
@@ -113,6 +116,7 @@ jobs:
                       1
                   )
               open(v2_file, "w").write(v2)
+              print("Registered V2RayTransportTypeXHTTP in transport/v2ray/transport.go")
           EOF
 
           # 4. Sinkronkan dependensi go.mod
@@ -158,6 +162,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: Sing-box-eBPF-Onering (AArch64 Standalone)
+          name: Sing-box-eBPF-XHTTP-Onering (AArch64 Standalone)
           files: sing-box-ebpf-onering-linux-arm64
           make_latest: true
+          overwrite_files: true
