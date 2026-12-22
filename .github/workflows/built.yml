@@ -82,15 +82,19 @@ jobs:
                   f.write("\ntype LXResolved struct {\n\tSniffGuard LXSniffGuardResolved\n}\n")
 
           # D. Sesuaikan transport/v2rayxhttp/http3.go untuk API TLS sing-box v1.15
-          h3_file = "transport/v2rayxhttp/http3.go"
-          if os.path.exists(h3_file):
-              h3 = open(h3_file).read()
-              h3 = h3.replace("tls.STDConfigForQUIC(tlsConfig)", "tlsConfig.(tls.STDConfig)")
-              h3 = h3.replace("tls.STDConfigForQUIC", "tls.STDConfig")
-              quic_txt = open("common/tls/quic.go").read() if os.path.exists("common/tls/quic.go") else ""
-              if "ErrECHOverQUIC" in h3 and "ErrECHOverQUIC" not in quic_txt:
-                  h3 = h3.replace("tls.ErrECHOverQUIC", 'E.New("ECH is not supported over QUIC")')
-              open(h3_file, "w").write(h3)
+          for tls_f in glob.glob("../lx-src/common/tls/*.go"):
+              txt = open(tls_f).read()
+              if "func STDConfigForQUIC" in txt:
+                  # Ekstrak fungsi STDConfigForQUIC & ErrECHOverQUIC jika belum ada
+                  m_fn = re.search(r'(func STDConfigForQUIC\(.*?^\})', txt, flags=re.MULTILINE | re.DOTALL)
+                  if m_fn:
+                      extra = "package tls\n\nimport (\n\t\"crypto/tls\"\n\tE \"https://github.com\"\n)\n\n"
+                      if "ErrECHOverQUIC" not in (open("common/tls/quic.go").read() if os.path.exists("common/tls/quic.go") else ""):
+                          extra += 'var ErrECHOverQUIC = E.New("ECH is not supported over QUIC")\n\n'
+                      with open("common/tls/quic_lx.go", "w") as f:
+                          f.write(extra + m_fn.group(1) + "\n")
+                      print("Generated common/tls/quic_lx.go with STDConfigForQUIC")
+                  break
 
           # E. Ganti register.go (v1.14 RegisterClient) dengan registrasi langsung di transport/v2ray/transport.go (v1.15)
           if os.path.exists("transport/v2rayxhttp/register.go"):
