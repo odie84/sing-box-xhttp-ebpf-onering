@@ -20,113 +20,49 @@ jobs:
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y clang llvm libbpf-dev linux-libc-dev
 
-      - name: Clone Leadaxe/sing-box-lx, xiandu999-yu/sing-box-eBPF, and jhopan/singbox-onering
+      - name: Clone reF1nd/sing-box (Base eBPF), Leadaxe/sing-box-lx (XHTTP), and jhopan/singbox-onering
         run: |
           GH="https://github.com"
-          git clone --recurse-submodules "${GH}/Leadaxe/sing-box-lx.git" sb-src
-          git clone --depth 1 "${GH}/xiandu999-yu/sing-box-eBPF.git" ebpf-kit
+          git clone "${GH}/reF1nd/sing-box.git" sb-src
+          git clone "${GH}/Leadaxe/sing-box-lx.git" lx-src
           git clone --depth 1 "${GH}/jhopan/singbox-onering.git" or-kit
 
-      - name: Apply xiandu999-yu eBPF patches to Leadaxe/sing-box-lx
+      - name: Integrate XHTTP from Leadaxe/sing-box-lx into reF1nd/sing-box
         run: |
-          GH="https://github.com"
-          git clone "${GH}/reF1nd/sing-box.git" ref1nd-src
-
-          cd sb-src
+          # 1. Buat patch semua commit fitur XHTTP dari Leadaxe/sing-box-lx
+          cd lx-src
           git checkout v1.14.10-lx.59
-          echo "UPSTREAM_VER=v1.14.10-lx.59" >> $GITHUB_ENV
-
-          # 1. Buat patch penuh dari commit eBPF di reF1nd/sing-box (kecuali box.go & go.mod/go.sum)
-          cd ../ref1nd-src
-          EBPF_COMMIT=$(git log --all --grep="ebpf" -n 1 --format="%H")
-          git show "$EBPF_COMMIT" -- . ':!box.go' ':!go.mod' ':!go.sum' > ../ebpf.patch
-
-          # 2. Terapkan patch eBPF reF1nd ke Leadaxe/sing-box-lx
+          # Ambil semua file baru dan perubahan terkait xhttp
+          git log --all --grep="xhttp" -i --format="%H" | tail -r 2>/dev/null || git log --all --grep="xhttp" -i --reverse --format="%H" > ../xhttp_commits.txt
+          
           cd ../sb-src
-          git apply --3way --ignore-whitespace ../ebpf.patch || git apply --reject --ignore-whitespace ../ebpf.patch || true
+          git config user.email "builder@github.com"
+          git config user.name "GitHub Builder"
+          git remote add leadaxe ../lx-src
+          git fetch leadaxe --tags
 
-          # 3. Bersihkan file gRPC GUI & CLI diagnostik yang bentrok dengan Leadaxe
-          git checkout HEAD -- daemon/started_service.pb.go daemon/started_service_grpc.pb.go 2>/dev/null || true
-          rm -f daemon/started_service_ebpf.go cmd/sing-box/cmd_api_ebpf.go *.rej **/*.rej
+          # Terapkan setiap commit XHTTP dari Leadaxe secara berurutan
+          while read -r commit; do
+            [ -z "$commit" ] && continue
+            echo "Applying XHTTP commit: $commit"
+            git cherry-pick --no-commit "$commit" || (git checkout --ours go.mod go.sum 2>/dev/null; true)
+          done < ../xhttp_commits.txt
 
-          # 4. Terapkan 5 perubahan eksak box.go dari reF1nd secara presisi
-          git checkout HEAD -- box.go
-          python3 - << 'EOF'
-          import re
-          s = open("box.go").read()
-
-          # Bagian 1: Ubah signature func New menjadi named return (instance *Box, err error)
-          assert "func New(options Options) (*Box, error) {" in s, "Signature New tidak ditemukan"
-          s = s.replace("func New(options Options) (*Box, error) {", "func New(options Options) (instance *Box, err error) {", 1)
-
-          # Bagian 2: Ubah err := checkDebugOptions menjadi err = checkDebugOptions
-          s = s.replace("err := checkDebugOptions(debugOptions)", "err = checkDebugOptions(debugOptions)", 1)
-
-          # Bagian 3: Tambahkan PrepareEBPFSelfBypass & defer rollback tepat sebelum service.MustRegister[adapter.NetworkManager]
-          target_net = "service.MustRegister[adapter.NetworkManager](ctx, networkManager)"
-          assert target_net in s, "MustRegister NetworkManager tidak ditemukan"
-          prep_ebpf = r"""if err = dialer.PrepareEBPFSelfBypass(networkManager, options.Inbounds); err != nil {
-          		return nil, E.Cause(err, "prepare eBPF self-bypass")
-          	}
-          	selfBypassOwnerTransferred := false
-          	defer func() {
-          		if selfBypassOwnerTransferred {
-          			return
-          		}
-          		if closeErr := dialer.CloseUnclaimedEBPFSelfBypass(networkManager); closeErr != nil {
-          			err = E.Errors(err, E.Cause(closeErr, "rollback eBPF self-bypass"))
-          		}
-          	}()
-          	"""
-          s = s.replace(target_net, prep_ebpf + target_net, 1)
-
-          # Bagian 4: Pastikan struct &Box{ di-assign ke 'instance' (tangani instance :=, box :=, atau instance =)
-          s, n = re.subn(r'\b([a-zA-Z0-9_]+)\s*:=\s*(&Box\{|new\(Box\))', r'instance = \2', s, count=1)
-          if n == 0 and "instance = " not in s:
-              s = s.replace("return &Box{", "instance = &Box{", 1)
-
-          # Bagian 5: Daftarkan CloseUnclaimedEBPFSelfBypass di scope & set selfBypassOwnerTransferred = true
-          target_scope = "service.MustRegisterPtr(ctx, instance.scope)"
-          assert target_scope in s, "MustRegisterPtr instance.scope tidak ditemukan"
-          scope_ebpf = r"""service.MustRegisterPtr(ctx, instance.scope)
-          	instance.scope.Add(func() error {
-          		return E.Errors(
-          			dialer.CloseUnclaimedEBPFSelfBypass(networkManager),
-          			retryRetainedEBPFResourcesOnClose(),
-          		)
-          	})
-          	selfBypassOwnerTransferred = true"""
-          s = s.replace(target_scope, scope_ebpf, 1)
-
-          # Bagian 6: Tambahkan retryRetainedEBPFResources() di awal preStart()
-          target_prestart = "func (s *Box) preStart() error {"
-          assert target_prestart in s, "preStart() tidak ditemukan"
-          prestart_ebpf = r"""func (s *Box) preStart() error {
-          	if err := retryRetainedEBPFResources(); err != nil {
-          		return err
-          	}"""
-          s = s.replace(target_prestart, prestart_ebpf, 1)
-
-          open("box.go", "w").write(s)
-          print("Sukses menerapkan seluruh 6 blok eBPF ke box.go!")
-          EOF
-
-          # Cek sintaks Go di box.go
-          gofmt -e box.go > /dev/null
-
-          # 5. Tarik modul sing-ebpf dan rapikan go.mod
-          EBPF_MOD=$(grep -E "sing-ebpf" ../ref1nd-src/go.mod | awk '{print $1"@"$2}' | head -n 1)
-          if [ -n "$EBPF_MOD" ]; then
-            go get "$EBPF_MOD"
+          # Salin folder transport/xhttp secara utuh jika belum lengkap
+          if [ -d "../lx-src/transport/xhttp" ]; then
+            mkdir -p transport/xhttp
+            cp -rf ../lx-src/transport/xhttp/* transport/xhttp/
           fi
+
+          # Bersihkan conflict marker jika ada, lalu rapikan go.mod
+          find . -name "*.go" -exec sed -i '/^<<<<<<< /d;/^=======$/d;/^>>>>>>> /d' {} +
           go mod tidy
-      
-      - name: Apply OneRing TLS patch from jhopan/singbox-onering
+
+      - name: Apply OneRing TLS patch
         run: |
           cp or-kit/onering.go sb-src/common/tls/onering.go
           cd sb-src
-          if ! git apply ../or-kit/onering.patch 2>/dev/null; then
-            python3 - << 'EOF'
+          python3 - << 'EOF'
           for fn in ["common/tls/std_client.go", "common/tls/utls_client.go"]:
               s = open(fn).read()
               target = "serverName = options.ServerName"
@@ -138,24 +74,23 @@ jobs:
               )
               open(fn, "w").write(s)
           EOF
-          fi
           grep -rn "ParseOneRing" common/tls/
 
       - name: Compile ARM64 binary
         run: |
           cd sb-src
           MOD="github.com"
-          SB_VER="${UPSTREAM_VER:-v1.14.10-lx.59}"
-          echo "RELEASE_TAG=${SB_VER}-ebpf-onering" >> $GITHUB_ENV
-          
-          TAGS="with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_acme,with_dhcp,with_ebpf,with_xhttp,with_awg,with_lx_command,with_lx_chain,with_trusttunnel,with_purego,badlinkname,tfogo_checklinkname0"
-          
+          SB_VER=$(git describe --tags --abbrev=0 2>/dev/null | sed -E 's/-[0-9]+-g[0-9a-f]+//g' || echo "v1.14.10")
+          echo "RELEASE_TAG=${SB_VER}-ebpf-xhttp-onering" >> $GITHUB_ENV
+
+          TAGS="with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_acme,with_dhcp,with_ebpf,with_xhttp,with_shadowsocksr,with_tor"
+
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build \
             -tags "${TAGS}" \
             -trimpath \
-            -ldflags="-checklinkname=0 -s -w -X ${MOD}/sagernet/sing-box/constant.Version=${SB_VER}-ebpf-onering" \
-            -o ../sing-box-ebpf-onering-linux-arm64 ./cmd/sing-box
-
+            -ldflags="-s -w -X ${MOD}/sagernet/sing-box/constant.Version=${SB_VER}-ebpf-xhttp-onering" \
+            -o ../sing-box-ebpf-xhttp-onering-linux-arm64 ./cmd/sing-box
+      
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
