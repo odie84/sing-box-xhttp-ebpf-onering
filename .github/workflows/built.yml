@@ -67,11 +67,15 @@ jobs:
               open(cfile, "w").write(cs)
 
           # B. option/v2ray_transport.go (pakai langsung file option/v2ray_transport.go dari Leadaxe)
-          import glob, re, shutil
+          import glob, shutil
           shutil.copy("../lx-src/option/v2ray_transport.go", "option/v2ray_transport.go")
           for opt_file in glob.glob("../lx-src/option/*xhttp*.go") + glob.glob("../lx-src/option/*sniff_guard*.go"):
               shutil.copy(opt_file, "option/")
               print(f"Copied {opt_file} to option/")
+
+          # Tambahkan stub type LXResolved struct{} jika belum ada
+          with open("option/lx_sniff_guard.go", "a") as f:
+              f.write("\ntype LXResolved struct{}\n")
 
           # Pastikan konstanta LXSniffGuard* dan tipe Resolved ikut tersalin jika berada di option/lx.go
           lx_main = open("../lx-src/option/lx.go").read()
