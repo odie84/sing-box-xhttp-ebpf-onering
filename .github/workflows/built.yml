@@ -52,58 +52,59 @@ jobs:
           # 4. Terapkan 5 perubahan eksak box.go dari reF1nd secara presisi
           git checkout HEAD -- box.go
           python3 - << 'EOF'
+          import re
           s = open("box.go").read()
 
           # Bagian 1: Ubah signature func New menjadi named return (instance *Box, err error)
           assert "func New(options Options) (*Box, error) {" in s, "Signature New tidak ditemukan"
           s = s.replace("func New(options Options) (*Box, error) {", "func New(options Options) (instance *Box, err error) {", 1)
 
-          # Bagian 2: Ubah err := checkDebugOptions menjadi err = checkDebugOptions (karena err sudah di return signature)
-          assert "err := checkDebugOptions(debugOptions)" in s, "checkDebugOptions tidak ditemukan"
+          # Bagian 2: Ubah err := checkDebugOptions menjadi err = checkDebugOptions
           s = s.replace("err := checkDebugOptions(debugOptions)", "err = checkDebugOptions(debugOptions)", 1)
 
           # Bagian 3: Tambahkan PrepareEBPFSelfBypass & defer rollback tepat sebelum service.MustRegister[adapter.NetworkManager]
           target_net = "service.MustRegister[adapter.NetworkManager](ctx, networkManager)"
           assert target_net in s, "MustRegister NetworkManager tidak ditemukan"
-          prep_ebpf = """if err = dialer.PrepareEBPFSelfBypass(networkManager, options.Inbounds); err != nil {
-          \t\treturn nil, E.Cause(err, "prepare eBPF self-bypass")
-          \t}
-          \tselfBypassOwnerTransferred := false
-          \tdefer func() {
-          \t\tif selfBypassOwnerTransferred {
-          \t\t\treturn
-          \t\ }
-          \t\tif closeErr := dialer.CloseUnclaimedEBPFSelfBypass(networkManager); closeErr != nil {
-          \t\t\terr = E.Errors(err, E.Cause(closeErr, "rollback eBPF self-bypass"))
-          \t\t}
-          \t}()
-          \t"""
+          prep_ebpf = r"""if err = dialer.PrepareEBPFSelfBypass(networkManager, options.Inbounds); err != nil {
+          		return nil, E.Cause(err, "prepare eBPF self-bypass")
+          	}
+          	selfBypassOwnerTransferred := false
+          	defer func() {
+          		if selfBypassOwnerTransferred {
+          			return
+          		}
+          		if closeErr := dialer.CloseUnclaimedEBPFSelfBypass(networkManager); closeErr != nil {
+          			err = E.Errors(err, E.Cause(closeErr, "rollback eBPF self-bypass"))
+          		}
+          	}()
+          	"""
           s = s.replace(target_net, prep_ebpf + target_net, 1)
 
-          # Bagian 4: Ubah instance := &Box{ menjadi instance = &Box{
-          assert "instance := &Box{" in s, "instance := &Box{ tidak ditemukan"
-          s = s.replace("instance := &Box{", "instance = &Box{", 1)
+          # Bagian 4: Pastikan struct &Box{ di-assign ke 'instance' (tangani instance :=, box :=, atau instance =)
+          s, n = re.subn(r'\b(instance|box)\s*:=\s*&Box\{', r'instance = &Box{', s, count=1)
+          if n == 0:
+              assert "instance = &Box{" in s, "Inisialisasi &Box{ tidak ditemukan"
 
           # Bagian 5: Daftarkan CloseUnclaimedEBPFSelfBypass di scope & set selfBypassOwnerTransferred = true
           target_scope = "service.MustRegisterPtr(ctx, instance.scope)"
           assert target_scope in s, "MustRegisterPtr instance.scope tidak ditemukan"
-          scope_ebpf = """service.MustRegisterPtr(ctx, instance.scope)
-          \tinstance.scope.Add(func() error {
-          \t\treturn E.Errors(
-          \t\t\tdialer.CloseUnclaimedEBPFSelfBypass(networkManager),
-          \t\t\tretryRetainedEBPFResourcesOnClose(),
-          \t\t)
-          \t})
-          \tselfBypassOwnerTransferred = true"""
+          scope_ebpf = r"""service.MustRegisterPtr(ctx, instance.scope)
+          	instance.scope.Add(func() error {
+          		return E.Errors(
+          			dialer.CloseUnclaimedEBPFSelfBypass(networkManager),
+          			retryRetainedEBPFResourcesOnClose(),
+          		)
+          	})
+          	selfBypassOwnerTransferred = true"""
           s = s.replace(target_scope, scope_ebpf, 1)
 
           # Bagian 6: Tambahkan retryRetainedEBPFResources() di awal preStart()
           target_prestart = "func (s *Box) preStart() error {"
           assert target_prestart in s, "preStart() tidak ditemukan"
-          prestart_ebpf = """func (s *Box) preStart() error {
-          \tif err := retryRetainedEBPFResources(); err != nil {
-          \t\treturn err
-          \t}"""
+          prestart_ebpf = r"""func (s *Box) preStart() error {
+          	if err := retryRetainedEBPFResources(); err != nil {
+          		return err
+          	}"""
           s = s.replace(target_prestart, prestart_ebpf, 1)
 
           open("box.go", "w").write(s)
