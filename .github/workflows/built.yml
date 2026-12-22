@@ -46,8 +46,9 @@ jobs:
       - name: Integrate eBPF from reF1nd into Leadaxe
         run: |
           cd sb-src
-          UPSTREAM_VER=$(git tag -l "v1.*-lx.*" | sort -V | tail -n 1)
-          echo "UPSTREAM_VER=${UPSTREAM_VER:-v1.14.10-lx.59}" >> $GITHUB_ENV
+          # Kunci di rilis stabil v1.14.10-lx.59 agar 100% cocok dengan basis v1.14 reF1nd & gVisor
+          git checkout v1.14.10-lx.59
+          echo "UPSTREAM_VER=v1.14.10-lx.59" >> $GITHUB_ENV
 
           # 1. Buat patch penuh dari commit eBPF di reF1nd/sing-box
           cd ../ref1nd-src
@@ -62,13 +63,15 @@ jobs:
           cd ../sb-src
           git apply --3way --ignore-whitespace ../ebpf.patch || git apply --reject --ignore-whitespace ../ebpf.patch || true
 
-          # 3. Perbaiki deklarasi 'err' di box.go jika terhapus/bentrok akibat patch
+          # 3. Kembalikan file gRPC daemon GUI ke bawaan Leadaxe agar tidak bentrok tipe Protobuf
+          git checkout HEAD -- daemon/started_service.pb.go daemon/started_service_grpc.pb.go 2>/dev/null || true
+          rm -f daemon/started_service_ebpf.go
+
+          # 4. Perbaiki deklarasi 'err' di box.go jika terhapus/bentrok akibat patch
           python3 - << 'EOF'
           import re
           s = open("box.go").read()
-          # Bersihkan marker git conflict jika ada
           s = re.sub(r'<<<<<<< HEAD\n(.*?)\n=======\n(.*?)\n>>>>>>> .*?\n', r'\1\n\2\n', s, flags=re.DOTALL)
-          # Pastikan variabel err terdeklarasi sebelum baris 150 jika hilang
           lines = s.splitlines()
           for i, line in enumerate(lines):
               if "err =" in line and i > 130 and i < 160:
@@ -79,7 +82,7 @@ jobs:
           open("box.go", "w").write("\n".join(lines) + "\n")
           EOF
 
-          # 4. Tarik modul sing-ebpf dan rapikan go.mod
+          # 5. Tarik modul sing-ebpf dan rapikan go.mod
           EBPF_MOD=$(grep -E "sing-ebpf" ../ref1nd-src/go.mod | awk '{print $1"@"$2}' | head -n 1)
           if [ -n "$EBPF_MOD" ]; then
             go get "$EBPF_MOD"
