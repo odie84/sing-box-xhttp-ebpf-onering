@@ -70,16 +70,46 @@ jobs:
           # 4. Perbaiki deklarasi 'err' di box.go jika terhapus/bentrok akibat patch
           python3 - << 'EOF'
           import re
-          s = open("box.go").read()
-          s = re.sub(r'<<<<<<< HEAD\n(.*?)\n=======\n(.*?)\n>>>>>>> .*?\n', r'\1\n\2\n', s, flags=re.DOTALL)
-          lines = s.splitlines()
-          for i, line in enumerate(lines):
-              if "err =" in line and i > 130 and i < 160:
-                  block = "\n".join(lines[max(0, i-15):i])
-                  if "err :=" not in block and "var err error" not in block:
-                      lines.insert(i, "\tvar err error")
-                  break
-          open("box.go", "w").write("\n".join(lines) + "\n")
+
+          sb_box = open("box.go").read()
+          ref_box = open("../ref1nd-src/box.go").read()
+
+          # Hapus sisa conflict marker jika ada
+          sb_box = re.sub(r'<<<<<<< HEAD\n(.*?)\n=======\n(.*?)\n>>>>>>> .*?\n', r'\1\n', sb_box, flags=re.DOTALL)
+
+          # Cari semua baris/blok yang mengandung 'ebpf' atau 'EBPF' di ref1nd-src/box.go
+          ref_lines = ref_box.splitlines()
+          sb_lines = sb_box.splitlines()
+
+          # Cek import ebpf di box.go
+          for line in ref_lines:
+              if "ebpf" in line.lower() and "sagernet" in line and line not in sb_box:
+                  sb_box = sb_box.replace('"https://github.com"', '"https://github.com"\n' + line, 1)
+
+          # Ambil fungsi/hook eBPF yang ada di ref1nd-src/box.go namun hilang di sb-src/box.go
+          # Khususnya pemanggilan register/init eBPF sebelum inbound.Start() dan defer/close
+          sb_lines = sb_box.splitlines()
+          for idx, rline in enumerate(ref_lines):
+              if ("ebpf" in rline.lower() or "selfbypass" in rline.lower()) and not rline.strip().startswith("//") and "sagernet" not in rline:
+                  clean_r = rline.strip()
+                  if clean_r and clean_r not in sb_box:
+                      # Cari baris jangkar (anchor) 1 baris sebelum atau sesudah di ref1nd-src/box.go
+                      anchor_prev = ref_lines[idx - 1].strip() if idx > 0 else ""
+                      anchor_next = ref_lines[idx + 1].strip() if idx + 1 < len(ref_lines) else ""
+                      inserted = False
+                      for s_idx, sline in enumerate(sb_lines):
+                          if anchor_prev and anchor_prev == sline.strip():
+                              sb_lines.insert(s_idx + 1, rline)
+                              inserted = True
+                              break
+                          elif anchor_next and anchor_next == sline.strip():
+                              sb_lines.insert(s_idx, rline)
+                              inserted = True
+                              break
+                      if not inserted:
+                          print(f"PERINGATAN: Baris eBPF tidak menemukan anchor otomatis: {rline}")
+
+          open("box.go", "w").write("\n".join(sb_lines) + "\n")
           EOF
 
           # 5. Tarik modul sing-ebpf dan rapikan go.mod
