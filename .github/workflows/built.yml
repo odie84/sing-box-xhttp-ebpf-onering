@@ -32,7 +32,8 @@ jobs:
           cd sb-src
           git config user.email "builder@github.com"
           git config user.name "GitHub Builder"
-          git remote add upstream https://github.com
+          GH="https://github.com"
+          git remote add upstream "${GH}/SagerNet/sing-box.git"
           git fetch upstream --tags
           
           # Otomatis mendeteksi rilis stabil terbaru (non-alpha/beta/rc) dari upstream
