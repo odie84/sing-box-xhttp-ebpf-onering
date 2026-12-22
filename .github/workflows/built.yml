@@ -115,11 +115,16 @@ jobs:
               if pkg_xhttp not in v2:
                   v2 = v2.replace("import (", f'import (\n\t"{pkg_xhttp}"', 1)
               if "V2RayTransportTypeXHTTP" not in v2:
-                  v2 = v2.replace(
-                      "case C.V2RayTransportTypeHTTP:",
-                      "case C.V2RayTransportTypeXHTTP:\n\t\treturn v2rayxhttp.NewClient(ctx, dialer, serverAddr, options.XHTTPOptions, tlsConfig)\n\tcase C.V2RayTransportTypeHTTP:",
-                      1
-                  )
+                  # Kemunculan ke-1 adalah NewServerTransport, kemunculan ke-2 adalah NewClientTransport
+                  parts = v2.split("case C.V2RayTransportTypeHTTP:")
+                  if len(parts) >= 3:
+                      v2 = (
+                          parts[0]
+                          + 'case C.V2RayTransportTypeXHTTP:\n\t\treturn nil, E.New("xhttp server transport is not supported")\n\tcase C.V2RayTransportTypeHTTP:'
+                          + parts[1]
+                          + "case C.V2RayTransportTypeXHTTP:\n\t\treturn v2rayxhttp.NewClient(ctx, dialer, serverAddr, options.XHTTPOptions, tlsConfig)\n\tcase C.V2RayTransportTypeHTTP:"
+                          + "case C.V2RayTransportTypeHTTP:".join(parts[2:])
+                      )
               open(v2_file, "w").write(v2)
               print("Registered V2RayTransportTypeXHTTP in transport/v2ray/transport.go")
           EOF
