@@ -1,4 +1,4 @@
-name: Build sing-box XHTTP + eBPF + OneRing (ARM64)
+name: Build sing-box Latest + XHTTP + eBPF + OneRing (ARM64)
 
 on:
   push:
@@ -27,85 +27,40 @@ jobs:
           git clone "${GH}/reF1nd/sing-box.git" ref1nd-src
           git clone --depth 1 "${GH}/jhopan/singbox-onering.git" or-kit
 
-      - name: Integrate eBPF from reF1nd into Leadaxe
+      - name: Sync to latest SagerNet/sing-box stable release
         run: |
           cd sb-src
-          # 1. Ambil modul sing-ebpf dari go.mod milik reF1nd
+          git config user.email "builder@github.com"
+          git config user.name "GitHub Builder"
+          git remote add upstream https://github.com
+          git fetch upstream --tags
+          
+          # Otomatis mendeteksi rilis stabil terbaru (non-alpha/beta/rc) dari upstream
+          LATEST_UPSTREAM=$(git tag -l "v1.*" | grep -vE "alpha|beta|rc" | sort -V | tail -n 1)
+          echo "Syncing ke upstream terbaru: ${LATEST_UPSTREAM}"
+          echo "UPSTREAM_VER=${LATEST_UPSTREAM}" >> $GITHUB_ENV
+          
+          git merge "$LATEST_UPSTREAM" --no-edit || (git checkout --ours go.mod go.sum && git add go.mod go.sum && git commit -m "Merge upstream $LATEST_UPSTREAM") || true
+
+      - name: Integrate eBPF from reF1nd into Leadaxe
+        run: |
+          cd ref1nd-src
+          EBPF_COMMIT=$(git log --all --grep="ebpf" -n 1 --format="%H")
+          if [ -z "$EBPF_COMMIT" ]; then
+            echo "Commit eBPF tidak ditemukan di reF1nd!"
+            exit 1
+          fi
+          git show "$EBPF_COMMIT" -- . ':!go.mod' ':!go.sum' > ../ebpf.patch
+
+          cd ../sb-src
+          git apply --3way --ignore-whitespace ../ebpf.patch || git apply --reject --ignore-whitespace ../ebpf.patch || true
+
           EBPF_MOD=$(grep -E "sing-ebpf" ../ref1nd-src/go.mod | awk '{print $1"@"$2}' | head -n 1)
           if [ -n "$EBPF_MOD" ]; then
             go get "$EBPF_MOD"
           fi
-          
-          # 2. Salin semua file khusus *ebpf* dari reF1nd
-          find ../ref1nd-src -name "*ebpf*" | while read -r file; do
-            rel_path="${file#../ref1nd-src/}"
-            mkdir -p "$(dirname "$rel_path")"
-            cp -f "$file" "$rel_path"
-          done
-          
-          # 3. Ekstrak definisi struct & method eBPF dari protobuf reF1nd
-          python3 - << 'EOF'
-          import re
-          for pb_file in ["daemon/started_service.pb.go", "daemon/started_service_grpc.pb.go"]:
-              ref_code = open(f"../ref1nd-src/{pb_file}").read()
-              lx_code = open(pb_file).read()
-              blocks = re.findall(r'((?:type|func|var)\s+[^{;\n]*EBPF[^{;]*\{(?:[^{}]*\{[^{}]*\})*[^{}]*\})', ref_code)
-              added = []
-              for b in blocks:
-                  m = re.search(r'(?:type|var)\s+(\w+)|func\s+(?:\([^)]+\)\s*)?(\w+)', b)
-                  name = (m.group(1) or m.group(2)) if m else ""
-                  if name and name not in lx_code:
-                      added.append(b)
-              if added:
-                  with open(pb_file, "a") as f:
-                      f.write("\n// --- Appended eBPF protobuf definitions from reF1nd ---\n")
-                      f.write("\n\n".join(added) + "\n")
-          EOF
-
-          # 4. Cek & daftarkan inbound ebpf di registry (include/, constant/, option/)
-          echo "=== Mencari referensi ebpf di include/, constant/, option/ reF1nd ==="
-          grep -rn -i "ebpf" ../ref1nd-src/include/ ../ref1nd-src/constant/ ../ref1nd-src/option/ || true
-          
-          python3 - << 'EOF'
-          import glob, os, re
-
-          # Cek dan salin konstanta TypeEBPF jika ada di constant/
-          for ref_c in glob.glob("../ref1nd-src/constant/*.go"):
-              lx_c = f"constant/{os.path.basename(ref_c)}"
-              if os.path.exists(lx_c):
-                  ref_txt = open(ref_c).read()
-                  lx_txt = open(lx_c).read()
-                  for line in ref_txt.splitlines():
-                      if "EBPF" in line and line.strip() not in lx_txt:
-                          # Sisipkan ke blok const pertama
-                          lx_txt = lx_txt.replace("const (\n", "const (\n" + line + "\n", 1)
-                  open(lx_c, "w").write(lx_txt)
-
-          # Cek seluruh file di include/ milik reF1nd yang mengimpor paket ebpf
-          for ref_inc in glob.glob("../ref1nd-src/include/*.go"):
-              ref_txt = open(ref_inc).read()
-              if "protocol/ebpf" in ref_txt or "sing-ebpf" in ref_txt:
-                  lx_inc = f"include/{os.path.basename(ref_inc)}"
-                  print(f"Ditemukan referensi paket ebpf di: {ref_inc}")
-                  if os.path.exists(lx_inc):
-                      lx_txt = open(lx_inc).read()
-                      # 1. Tambahkan import paket ebpf
-                      for line in ref_txt.splitlines():
-                          if ("protocol/ebpf" in line or "sing-ebpf" in line) and line.strip() not in lx_txt:
-                              lx_txt = lx_txt.replace("import (\n", "import (\n" + line + "\n", 1)
-                      # 2. Tambahkan pemanggilan fungsi Register (misal ebpf.RegisterInbound(registry))
-                      for line in ref_txt.splitlines():
-                          if "ebpf." in line and "Register" in line and line.strip() not in lx_txt:
-                              # Cari blok func InboundRegistry atau RegisterInbound
-                              m = re.search(r'(func\s+\w*Inbound\w*\([^)]*\)[^{]*\{)', lx_txt)
-                              if m:
-                                  lx_txt = lx_txt.replace(m.group(1), m.group(1) + "\n" + line, 1)
-                      open(lx_inc, "w").write(lx_txt)
-                      print(f"=== Isi {lx_inc} setelah patch ===")
-                      print(open(lx_inc).read())
-          EOF
-
           go mod tidy
+
       - name: Apply OneRing TLS patch from jhopan/singbox-onering
         run: |
           cp or-kit/onering.go sb-src/common/tls/onering.go
@@ -126,31 +81,12 @@ jobs:
           fi
           grep -rn "ParseOneRing" common/tls/
 
-      - name: Fix err declaration in box.go
-        run: |
-          cd sb-src
-          python3 - << 'EOF'
-          lines = open("box.go").readlines()
-          new_lines = []
-          for idx, line in enumerate(lines, start=1):
-              if line.strip().startswith("func New(options Options)"):
-                  new_lines.append(line)
-                  new_lines.append("\tvar err error\n")
-              elif 145 <= idx <= 160 and "err :=" in line:
-                  new_lines.append(line.replace("err :=", "err =", 1))
-              else:
-                  new_lines.append(line)
-          open("box.go", "w").writelines(new_lines)
-          EOF
-          sed -n '145,160p' box.go
-
       - name: Compile ARM64 binary
         run: |
           cd sb-src
           MOD="github.com"
-          SB_VER=$(git describe --tags --abbrev=0 2>/dev/null | sed -E 's/-[0-9]+-g[0-9a-f]+//g' || echo "v1.14.9")
-          echo "SB_VER=${SB_VER}" >> $GITHUB_ENV
-          echo "RELEASE_TAG=${SB_VER}-ebpf-onering" >> $GITHUB_ENV
+          SB_VER="${UPSTREAM_VER:-v1.14.10}"
+          echo "RELEASE_TAG=${SB_VER}-lx-ebpf-onering" >> $GITHUB_ENV
           
           TAGS="with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_acme,with_dhcp,with_ebpf,with_xhttp,with_awg,with_lx_command,with_lx_chain,with_trusttunnel,with_purego,badlinkname,tfogo_checklinkname0"
           
