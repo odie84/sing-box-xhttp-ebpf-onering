@@ -75,7 +75,7 @@ jobs:
           # Tambahkan stub type LXResolved struct jika belum ada
           if os.path.exists("option/lx_sniff_guard.go"):
               with open("option/lx_sniff_guard.go", "a") as f:
-                  f.write("\ntype LXResolved struct {\n\tSniffGuard *LXSniffGuardResolved\n}\n")
+                  f.write("\ntype LXResolved struct {\n\tSniffGuard LXSniffGuardResolved\n}\n")
 
           # C. Daftarkan blank import v2rayxhttp
           for cand in ["include/outbound.go", "include/inbound.go", "cmd/sing-box/cmd.go"]:
