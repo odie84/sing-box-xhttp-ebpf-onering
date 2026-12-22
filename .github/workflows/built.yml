@@ -53,43 +53,21 @@ jobs:
           python3 - << 'EOF'
           import os, re
 
-          # A. constant/v2ray.go
           cfile = "constant/v2ray.go"
           cs = open(cfile).read()
           if "V2RayTransportTypeXHTTP" not in cs:
-              cs = cs.replace(
-                  'V2RayTransportTypeHTTP = "http"',
-                  'V2RayTransportTypeHTTP = "http"\n\tV2RayTransportTypeXHTTP = "xhttp"',
-                  1
-              )
-              open(cfile, "w").write(cs)
-
-          # B. option/v2ray_transport.go (salin seluruh bagian XHTTP dari Leadaxe)
-          ls = open("../lx-src/option/v2ray_transport.go").read()
-          ss = open("option/v2ray_transport.go").read()
-          if "V2RayXHTTPOptions" not in ss:
-              ss = ss.replace(
-                  "HTTPOptions V2RayHTTPOptions `json:\"-\"`",
-                  "HTTPOptions V2RayHTTPOptions `json:\"-\"`\n\tXHTTPOptions V2RayXHTTPOptions `json:\"-\"`",
-                  1
-              )
-              ss = ss.replace(
-                  "case C.V2RayTransportTypeHTTP:",
-                  "case C.V2RayTransportTypeXHTTP:\n\t\to.XHTTPOptions = o.rawMessage\n\tcase C.V2RayTransportTypeHTTP:",
-                  1
-              )
-              # Tambahkan juga unmarshal / marshal case C.V2RayTransportTypeXHTTP jika ada switch kedua
-              ss = re.sub(
-                  r'(case C\.V2RayTransportTypeHTTP:\s*\n\s*return json\.Marshal\(o\.HTTPOptions\))',
-                  r'case C.V2RayTransportTypeXHTTP:\n\t\treturn json.Marshal(o.XHTTPOptions)\n\t\1',
-                  ss,
+              cs, n = re.subn(
+                  r'(V2RayTransportTypeHTTP\s*=\s*"http")',
+                  r'\1\n\tV2RayTransportTypeXHTTP = "xhttp"',
+                  cs,
                   count=1
               )
-              # Ekstrak struct V2RayXHTTPOptions & seluruh method-nya dari Leadaxe
-              m = re.search(r'(type V2RayXHTTPOptions struct \{.*)', ls, flags=re.DOTALL)
-              if m:
-                  ss = ss + "\n\n" + m.group(1)
-              open("option/v2ray_transport.go", "w").write(ss)
+              assert n == 1, "Gagal menambahkan V2RayTransportTypeXHTTP ke constant/v2ray.go"
+              open(cfile, "w").write(cs)
+
+          # B. option/v2ray_transport.go (pakai langsung file option/v2ray_transport.go dari Leadaxe)
+          import shutil
+          shutil.copy("../lx-src/option/v2ray_transport.go", "option/v2ray_transport.go")
 
           # C. Daftarkan blank import _ "github.com/sagernet/sing-box/transport/v2rayxhttp" di transport/v2ray/ atau include/
           reg_target = ""
