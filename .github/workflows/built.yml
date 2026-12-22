@@ -45,7 +45,12 @@ jobs:
       
       - name: Integrate eBPF from reF1nd into Leadaxe
         run: |
-          cd ref1nd-src
+          cd sb-src
+          UPSTREAM_VER=$(git tag -l "v1.*-lx.*" | sort -V | tail -n 1)
+          echo "UPSTREAM_VER=${UPSTREAM_VER:-v1.14.10-lx.59}" >> $GITHUB_ENV
+
+          # 1. Buat patch penuh dari commit eBPF di reF1nd/sing-box
+          cd ../ref1nd-src
           EBPF_COMMIT=$(git log --all --grep="ebpf" -n 1 --format="%H")
           if [ -z "$EBPF_COMMIT" ]; then
             echo "Commit eBPF tidak ditemukan di reF1nd!"
@@ -53,9 +58,28 @@ jobs:
           fi
           git show "$EBPF_COMMIT" -- . ':!go.mod' ':!go.sum' > ../ebpf.patch
 
+          # 2. Terapkan patch eBPF ke Leadaxe/sing-box-lx
           cd ../sb-src
           git apply --3way --ignore-whitespace ../ebpf.patch || git apply --reject --ignore-whitespace ../ebpf.patch || true
 
+          # 3. Perbaiki deklarasi 'err' di box.go jika terhapus/bentrok akibat patch
+          python3 - << 'EOF'
+          import re
+          s = open("box.go").read()
+          # Bersihkan marker git conflict jika ada
+          s = re.sub(r'<<<<<<< HEAD\n(.*?)\n=======\n(.*?)\n>>>>>>> .*?\n', r'\1\n\2\n', s, flags=re.DOTALL)
+          # Pastikan variabel err terdeklarasi sebelum baris 150 jika hilang
+          lines = s.splitlines()
+          for i, line in enumerate(lines):
+              if "err =" in line and i > 130 and i < 160:
+                  block = "\n".join(lines[max(0, i-15):i])
+                  if "err :=" not in block and "var err error" not in block:
+                      lines.insert(i, "\tvar err error")
+                  break
+          open("box.go", "w").write("\n".join(lines) + "\n")
+          EOF
+
+          # 4. Tarik modul sing-ebpf dan rapikan go.mod
           EBPF_MOD=$(grep -E "sing-ebpf" ../ref1nd-src/go.mod | awk '{print $1"@"$2}' | head -n 1)
           if [ -n "$EBPF_MOD" ]; then
             go get "$EBPF_MOD"
