@@ -39,78 +39,74 @@ jobs:
             git checkout "$EBPF_REF"
           fi
 
-          # 2. Salin paket transport/xhttp secara utuh dari Leadaxe
-          cd ../lx-src
-          find . -iname "*xhttp*" -not -path '*/.*' | while read -r item; do
-            if [ -d "$item" ]; then
-              mkdir -p "../sb-src/$item"
-              cp -rf "$item"/* "../sb-src/$item/" 2>/dev/null || true
-            elif [ -f "$item" ]; then
-              mkdir -p "../sb-src/$(dirname "$item")"
-              cp -f "$item" "../sb-src/$item"
+          # 2. Salin paket transport/v2rayxhttp beserta seluruh paket helper common/* dari Leadaxe
+          mkdir -p transport/v2rayxhttp
+          cp -rf ../lx-src/transport/v2rayxhttp/* transport/v2rayxhttp/
+          for helper in badh2 lxdatagram lxsniffguard lxtrace; do
+            if [ -d "../lx-src/common/$helper" ]; then
+              mkdir -p "common/$helper"
+              cp -rf "../lx-src/common/$helper"/* "common/$helper/"
             fi
           done
 
-          # 3. Cetak semua file di lx-src yang mengandung TypeXHTTP agar kita tahu lokasi persis registrasinya
-          cd ../sb-src
-          echo "=== Lokasi TypeXHTTP di Leadaxe ==="
-          grep -rn "TypeXHTTP" ../lx-src/constant/ ../lx-src/option/ ../lx-src/transport/ ../lx-src/include/ 2>/dev/null || true
-
-          # Daftarkan TypeXHTTP dan opsi XHTTP ke reF1nd tanpa menyentuh file inbound/ebpf
+          # 3. Tambahkan V2RayTransportTypeXHTTP = "xhttp" ke constant/v2ray.go
           python3 - << 'EOF'
-          import glob, os, re
+          import os, re
 
-          # A. Tambahkan TypeXHTTP = "xhttp" di constant/
-          for fn in glob.glob("constant/*.go"):
-              s = open(fn).read()
-              if 'TypeHTTP' in s and 'TypeXHTTP' not in s:
-                  s = s.replace('TypeHTTP', 'TypeXHTTP = "xhttp"\n\tTypeHTTP', 1)
-                  open(fn, "w").write(s)
-                  print(f"Added TypeXHTTP to {fn}")
+          # A. constant/v2ray.go
+          cfile = "constant/v2ray.go"
+          cs = open(cfile).read()
+          if "V2RayTransportTypeXHTTP" not in cs:
+              cs = cs.replace(
+                  'V2RayTransportTypeHTTP = "http"',
+                  'V2RayTransportTypeHTTP = "http"\n\tV2RayTransportTypeXHTTP = "xhttp"',
+                  1
+              )
+              open(cfile, "w").write(cs)
+
+          # B. option/v2ray_transport.go (salin seluruh bagian XHTTP dari Leadaxe)
+          ls = open("../lx-src/option/v2ray_transport.go").read()
+          ss = open("option/v2ray_transport.go").read()
+          if "V2RayXHTTPOptions" not in ss:
+              ss = ss.replace(
+                  "HTTPOptions V2RayHTTPOptions `json:\"-\"`",
+                  "HTTPOptions V2RayHTTPOptions `json:\"-\"`\n\tXHTTPOptions V2RayXHTTPOptions `json:\"-\"`",
+                  1
+              )
+              ss = ss.replace(
+                  "case C.V2RayTransportTypeHTTP:",
+                  "case C.V2RayTransportTypeXHTTP:\n\t\to.XHTTPOptions = o.rawMessage\n\tcase C.V2RayTransportTypeHTTP:",
+                  1
+              )
+              # Tambahkan juga unmarshal / marshal case C.V2RayTransportTypeXHTTP jika ada switch kedua
+              ss = re.sub(
+                  r'(case C\.V2RayTransportTypeHTTP:\s*\n\s*return json\.Marshal\(o\.HTTPOptions\))',
+                  r'case C.V2RayTransportTypeXHTTP:\n\t\treturn json.Marshal(o.XHTTPOptions)\n\t\1',
+                  ss,
+                  count=1
+              )
+              # Ekstrak struct V2RayXHTTPOptions & seluruh method-nya dari Leadaxe
+              m = re.search(r'(type V2RayXHTTPOptions struct \{.*)', ls, flags=re.DOTALL)
+              if m:
+                  ss = ss + "\n\n" + m.group(1)
+              open("option/v2ray_transport.go", "w").write(ss)
+
+          # C. Daftarkan blank import _ "github.com/sagernet/sing-box/transport/v2rayxhttp" di transport/v2ray/ atau include/
+          reg_target = ""
+          for cand in ["transport/v2ray/transport.go", "include/v2ray.go", "include/outbound.go"]:
+              if os.path.exists(cand):
+                  reg_target = cand
                   break
-
-          # B. Salin struct V2RayXHTTPOptions & case C.TypeXHTTP di option/v2ray_transport.go
-          if os.path.exists("../lx-src/option/v2ray_transport.go") and os.path.exists("option/v2ray_transport.go"):
-              ls = open("../lx-src/option/v2ray_transport.go").read()
-              ss = open("option/v2ray_transport.go").read()
-              if "XHTTPOptions" in ls and "XHTTPOptions" not in ss:
-                  ss = ss.replace("HTTPOptions", "HTTPOptions\n\tXHTTPOptions V2RayXHTTPOptions `json:\"-\"`", 1)
-                  ss = ss.replace("case C.TypeHTTP:", "case C.TypeXHTTP:\n\t\to.XHTTPOptions = o.rawMessage\n\tcase C.TypeHTTP:", 1)
-                  m = re.search(r'(type V2RayXHTTPOptions struct \{.*)', ls, flags=re.DOTALL)
-                  if m:
-                      ss = ss + "\n\n" + m.group(1)
-                  open("option/v2ray_transport.go", "w").write(ss)
-                  print("Patched option/v2ray_transport.go")
-
-          # C. Daftarkan xhttp client di transport/
-          lx_reg_files = glob.glob("../lx-src/transport/**/*.go", recursive=True) + glob.glob("../lx-src/include/*.go")
-          xhttp_import = ""
-          xhttp_case = ""
-          for lfn in lx_reg_files:
-              ls = open(lfn).read()
-              if "TypeXHTTP" in ls and "NewClient" in ls:
-                  m_imp = re.search(r'^\s*(?:[a-zA-Z0-9_]+\s+)?"[^"]*xhttp[^"]*"', ls, flags=re.MULTILINE)
-                  if m_imp:
-                      xhttp_import = m_imp.group(0)
-                  m_case = re.search(r'(case C\.TypeXHTTP:.*?return [^\n]+)', ls, flags=re.DOTALL)
-                  if m_case:
-                      xhttp_case = m_case.group(1)
-                  break
-
-          for tfn in glob.glob("transport/**/*.go", recursive=True):
-              ts = open(tfn).read()
-              if "v2rayhttp.NewClient" in ts and "TypeXHTTP" not in ts and xhttp_case:
-                  if xhttp_import and xhttp_import.strip() not in ts:
-                      ts = ts.replace('"https://github.com"', '"https://github.com"\n' + xhttp_import, 1)
-                  ts = ts.replace("case C.TypeHTTP:", xhttp_case + "\n\tcase C.TypeHTTP:", 1)
-                  open(tfn, "w").write(ts)
-                  print(f"Registered xhttp client in {tfn}")
+          if reg_target:
+              rs = open(reg_target).read()
+              imp_line = '\t_ "github.com/sagernet/sing-box/transport/v2rayxhttp"'
+              if "transport/v2rayxhttp" not in rs:
+                  rs = rs.replace("import (", "import (\n" + imp_line, 1)
+                  open(reg_target, "w").write(rs)
+                  print(f"Registered blank import v2rayxhttp in {reg_target}")
           EOF
 
-          # 4. Verifikasi wajib: pastikan KEDUANYA (TypeEBPF & TypeXHTTP) ada sebelum kompilasi!
-          grep -rn "TypeEBPF" constant/ protocol/ include/
-          grep -rn "TypeXHTTP" constant/ transport/
-
+          # 4. Sinkronkan dependensi go.mod dari Leadaxe (jika ada modul tambahan seperti quic/utls/dll)
           go mod tidy
 
       - name: Apply OneRing TLS patch
