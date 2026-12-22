@@ -80,7 +80,8 @@ jobs:
               for m in re.finditer(r'(type _?LXSniffGuard[^\n]+\{.*?\n\}|type _?LXSniffGuard[^\n]+)', txt, flags=re.DOTALL):
                   sniff_types.append(m.group(0))
           if sniff_types:
-              header = 'package option\n\nimport (\n\t"time"\n\n\t"https://github.com"\n)\n\n'
+              pkg_badopt = "github.com" + "/sagernet/sing/common/json/badoption"
+              header = f'package option\n\nimport (\n\t"time"\n\n\t"{pkg_badopt}"\n)\n\n'
               with open("option/lx_sniff_guard_types.go", "w") as f:
                   f.write(header + "\n\n".join(sniff_types) + "\n")
               print("Generated option/lx_sniff_guard_types.go")
