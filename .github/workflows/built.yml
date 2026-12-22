@@ -57,52 +57,50 @@ jobs:
           # 5. Perbaiki box.go secara bersih dari HEAD lalu sisipkan blok eBPF dengan urutan lifecycle yang benar
           git checkout HEAD -- box.go
           python3 - << 'EOF'
+          import re
+
           sb_box = open("box.go").read()
           ref_box = open("../ref1nd-src/box.go").read()
 
-          # 1) Tambahkan import protocol/ebpf jika ada di ref1nd box.go
-          for line in ref_box.splitlines():
-              if "protocol/ebpf" in line and line not in sb_box:
-                  sb_box = sb_box.replace(
-                      '"https://github.com"',
-                      '"https://github.com"\n' + line,
-                      1
-                  )
+          # 1) Salin semua import tambahan dari ref1nd/box.go yang belum ada di sb_box (misal adapter, protocol/ebpf, dll)
+          ref_imports = re.findall(r'^\s*"[^"]+"\s*$', ref_box, flags=re.MULTILINE)
+          for imp in ref_imports:
+              pkg = imp.strip()
+              if pkg not in sb_box and ("ebpf" in pkg or "adapter" in pkg):
+                  sb_box = sb_box.replace('"https://github.com"', '"https://github.com"\n' + imp, 1)
 
-          # 2) Ekstrak seluruh baris/blok yang mengandung ebpf di ref1nd box.go dan cetak untuk verifikasi
-          print("=== Referensi eBPF di ref1nd/box.go ===")
-          ref_lines = ref_box.splitlines()
-          for idx, l in enumerate(ref_lines):
-              if "ebpf" in l.lower():
-                  start = max(0, idx - 3)
-                  end = min(len(ref_lines), idx + 4)
-                  print(f"--- Line {idx+1} ---")
-                  print("\n".join(ref_lines[start:end]))
+          # 2) Ambil seluruh isi blok sebelum dan sesudah inbound.NewManager di ref1nd/box.go
+          # Cetak fungsi New() dari ref1nd/box.go agar terlihat jelas jika butuh penyesuaian
+          new_match_ref = re.search(r'func New\(options Options\) \(\*Box, error\) \{.*?\n\}', ref_box, flags=re.DOTALL)
+          close_match_ref = re.search(r'func \(s \*Box\) Close\(\) error \{.*?\n\}', ref_box, flags=re.DOTALL)
 
-          # 3) Sisipkan inisialisasi self-bypass eBPF di awal fungsi New() (sebelum inbound.New / Start)
-          # dan defer/close hanya saat Box ditutup
-          import re
-          # Cari blok inisialisasi ebpf di ref1nd box.go (biasanya ebpf.RegisterSelfBypass / SetSelfBypass)
-          ebpf_inits = [l for l in ref_lines if "ebpf." in l and not l.strip().startswith("//")]
-          for stmt in ebpf_inits:
-              if "defer" in stmt or "Close" in stmt or "Release" in stmt:
-                  # Masukkan ke fungsi Close() di sb_box
-                  if stmt.strip() not in sb_box:
-                      sb_box = re.sub(
-                          r'(func \(s \*Box\) Close\(\) error \{)',
-                          r'\1\n' + stmt,
-                          sb_box,
-                          count=1
-                      )
-              else:
-                  # Masukkan di awal New() tepat setelah pengecekan options/context sebelum inbound dibuat
-                  if stmt.strip() not in sb_box:
-                      sb_box = re.sub(
-                          r'(inboundManager,\s*err\s*:=\s*inbound\.NewManager)',
-                          stmt + r'\n\t\1',
-                          sb_box,
-                          count=1
-                      )
+          if new_match_ref:
+              ref_new_body = new_match_ref.group(0)
+              print("=== ISI func New() di ref1nd/box.go ===")
+              for idx, line in enumerate(ref_new_body.splitlines()):
+                  if any(k in line.lower() for k in ["ebpf", "bypass", "inbound", "outbound", "ctx"]):
+                      print(f"{idx}: {line}")
+
+              # Cari baris persiapan eBPF di ref1nd func New() (semua baris yang menyebut ebpf atau bypass)
+              prep_lines = []
+              for line in ref_new_body.splitlines():
+                  if ("ebpf" in line.lower() or "bypass" in line.lower()) and not line.strip().startswith("//"):
+                      prep_lines.append(line)
+
+              if prep_lines:
+                  prep_block = "\n".join(prep_lines)
+                  # Sisipkan tepat sebelum pembuatan outboundManager atau inboundManager di sb_box
+                  if "outboundManager, err :=" in sb_box:
+                      sb_box = sb_box.replace("outboundManager, err :=", prep_block + "\n\toutboundManager, err :=", 1)
+                  elif "inboundManager, err :=" in sb_box:
+                      sb_box = sb_box.replace("inboundManager, err :=", prep_block + "\n\tinboundManager, err :=", 1)
+
+          if close_match_ref:
+              ref_close_body = close_match_ref.group(0)
+              close_lines = [l for l in ref_close_body.splitlines() if ("ebpf" in l.lower() or "bypass" in l.lower()) and not l.strip().startswith("//")]
+              if close_lines:
+                  close_block = "\n".join(close_lines)
+                  sb_box = re.sub(r'(func \(s \*Box\) Close\(\) error \{)', r'\1\n' + close_block, sb_box, count=1)
 
           open("box.go", "w").write(sb_box)
           EOF
