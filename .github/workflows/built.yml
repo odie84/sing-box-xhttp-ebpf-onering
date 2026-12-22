@@ -51,6 +51,7 @@ jobs:
           cp -f ../lx-src/adapter/*lx*.go adapter/ 2>/dev/null || true
           rm -f adapter/actual_outbound_lx.go
           cp -f ../lx-src/common/dialer/*lx*.go common/dialer/ 2>/dev/null || true
+          rm -f common/dialer/conntest_lx.go
 
           # 3. Tambahkan V2RayTransportTypeXHTTP = "xhttp" ke constant/v2ray.go
           python3 - << 'EOF'
