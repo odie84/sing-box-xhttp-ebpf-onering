@@ -65,33 +65,44 @@ jobs:
           # 4. Cek & daftarkan inbound ebpf di registry (include/, constant/, option/)
           echo "=== Mencari referensi ebpf di include/, constant/, option/ reF1nd ==="
           grep -rn -i "ebpf" ../ref1nd-src/include/ ../ref1nd-src/constant/ ../ref1nd-src/option/ || true
-
+          
           python3 - << 'EOF'
-          import glob, os
+          import glob, os, re
 
-          # Daftarkan import / registry inbound ebpf dari include/*.go milik reF1nd
-          for ref_file in glob.glob("../ref1nd-src/include/*.go"):
-              fname = os.path.basename(ref_file)
-              lx_file = f"include/{fname}"
-              if not os.path.exists(lx_file):
-                  continue
-              ref_lines = open(ref_file).readlines()
-              lx_text = open(lx_file).read()
-              
-              # Cari baris import atau registrasi yang menyebut ebpf di reF1nd
-              ebpf_lines = [l for l in ref_lines if "ebpf" in l.lower() and l.strip() not in lx_text]
-              if ebpf_lines:
-                  print(f"Menyuntikkan ke {lx_file}:", ebpf_lines)
-                  # Sisipkan ke blok import jika berupa path import
-                  for el in ebpf_lines:
-                      if '"' in el and "import (" in lx_text:
-                          lx_text = lx_text.replace("import (\n", "import (\n" + el, 1)
-                      elif "inboundRegistry" in lx_text or "Register" in lx_text:
-                          # Sisipkan tepat sebelum kurung tutup fungsi registrasi terakhir
-                          idx = lx_text.rfind("}")
-                          if idx != -1:
-                              lx_text = lx_text[:idx] + el + lx_text[idx:]
-                  open(lx_file, "w").write(lx_text)
+          # Cek dan salin konstanta TypeEBPF jika ada di constant/
+          for ref_c in glob.glob("../ref1nd-src/constant/*.go"):
+              lx_c = f"constant/{os.path.basename(ref_c)}"
+              if os.path.exists(lx_c):
+                  ref_txt = open(ref_c).read()
+                  lx_txt = open(lx_c).read()
+                  for line in ref_txt.splitlines():
+                      if "EBPF" in line and line.strip() not in lx_txt:
+                          # Sisipkan ke blok const pertama
+                          lx_txt = lx_txt.replace("const (\n", "const (\n" + line + "\n", 1)
+                  open(lx_c, "w").write(lx_txt)
+
+          # Cek seluruh file di include/ milik reF1nd yang mengimpor paket ebpf
+          for ref_inc in glob.glob("../ref1nd-src/include/*.go"):
+              ref_txt = open(ref_inc).read()
+              if "protocol/ebpf" in ref_txt or "sing-ebpf" in ref_txt:
+                  lx_inc = f"include/{os.path.basename(ref_inc)}"
+                  print(f"Ditemukan referensi paket ebpf di: {ref_inc}")
+                  if os.path.exists(lx_inc):
+                      lx_txt = open(lx_inc).read()
+                      # 1. Tambahkan import paket ebpf
+                      for line in ref_txt.splitlines():
+                          if ("protocol/ebpf" in line or "sing-ebpf" in line) and line.strip() not in lx_txt:
+                              lx_txt = lx_txt.replace("import (\n", "import (\n" + line + "\n", 1)
+                      # 2. Tambahkan pemanggilan fungsi Register (misal ebpf.RegisterInbound(registry))
+                      for line in ref_txt.splitlines():
+                          if "ebpf." in line and "Register" in line and line.strip() not in lx_txt:
+                              # Cari blok func InboundRegistry atau RegisterInbound
+                              m = re.search(r'(func\s+\w*Inbound\w*\([^)]*\)[^{]*\{)', lx_txt)
+                              if m:
+                                  lx_txt = lx_txt.replace(m.group(1), m.group(1) + "\n" + line, 1)
+                      open(lx_inc, "w").write(lx_txt)
+                      print(f"=== Isi {lx_inc} setelah patch ===")
+                      print(open(lx_inc).read())
           EOF
 
           go mod tidy
