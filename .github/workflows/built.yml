@@ -74,8 +74,8 @@ jobs:
               print(f"Copied {opt_file} to option/")
 
           # Tambahkan stub type LXResolved struct{} jika belum ada
-          with open("option/lx_sniff_guard.go", "a") as f:
-              f.write("\ntype LXResolved struct{}\n")
+           with open("option/lx_sniff_guard.go", "a") as f:
+              f.write("\ntype LXResolved struct {\n\tSniffGuard *LXSniffGuardResolved\n}\n")
 
           # Pastikan konstanta LXSniffGuard* dan tipe Resolved ikut tersalin jika berada di option/lx.go
           lx_main = open("../lx-src/option/lx.go").read()
