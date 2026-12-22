@@ -1,4 +1,4 @@
-name: Build sing-box + XHTTP + eBPF + OneRing (ARM64)
+name: Build sing-box + eBPF + OneRing (ARM64)
 
 on:
   push:
