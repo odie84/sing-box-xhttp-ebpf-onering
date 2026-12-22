@@ -48,6 +48,8 @@ jobs:
               cp -rf "../lx-src/common/$helper"/* "common/$helper/"
             fi
           done
+          cp -f ../lx-src/adapter/*lx*.go adapter/ 2>/dev/null || true
+          cp -f ../lx-src/common/dialer/*lx*.go common/dialer/ 2>/dev/null || true
 
           # 3. Tambahkan V2RayTransportTypeXHTTP = "xhttp" ke constant/v2ray.go
           python3 - << 'EOF'
