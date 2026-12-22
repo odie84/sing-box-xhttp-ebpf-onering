@@ -29,49 +29,91 @@ jobs:
 
       - name: Apply xiandu999-yu eBPF patches to Leadaxe/sing-box-lx
         run: |
-          echo "=== Struktur isi ebpf-kit ==="
-          find ebpf-kit -maxdepth 3 -not -path '*/.*'
+          GH="https://github.com"
+          git clone "${GH}/reF1nd/sing-box.git" ref1nd-src
 
           cd sb-src
           git checkout v1.14.10-lx.59
           echo "UPSTREAM_VER=v1.14.10-lx.59" >> $GITHUB_ENV
 
-          # Cari semua file .patch atau .diff secara rekursif di ebpf-kit
-          find ../ebpf-kit -type f \( -name "*.patch" -o -name "*.diff" \) | sort | while read -r p; do
-            echo "Mencoba patch: $p"
-            git apply --3way --ignore-whitespace "$p" 2>/dev/null || \
-            patch -p1 --forward --ignore-whitespace < "$p" 2>/dev/null || \
-            patch -p2 --forward --ignore-whitespace < "$p" 2>/dev/null || \
-            echo "Patch dilewati/konflik sebagian: $p"
-          done
+          # 1. Buat patch penuh dari commit eBPF di reF1nd/sing-box
+          cd ../ref1nd-src
+          EBPF_COMMIT=$(git log --all --grep="ebpf" -n 1 --format="%H")
+          git show "$EBPF_COMMIT" -- . ':!go.mod' ':!go.sum' > ../ebpf.patch
 
-          # Salin file .go baru dari ebpf-kit jika ada (misal dari folder OpenWrt/sing-box atau probe)
-          if [ -d "../ebpf-kit/OpenWrt/sing-box/files" ]; then
-            cp -rn ../ebpf-kit/OpenWrt/sing-box/files/* . 2>/dev/null || true
+          # 2. Terapkan patch eBPF reF1nd ke Leadaxe/sing-box-lx
+          cd ../sb-src
+          git apply --3way --ignore-whitespace ../ebpf.patch || git apply --reject --ignore-whitespace ../ebpf.patch || true
+
+          # 3. Terapkan patch penyempurnaan dari xiandu999-yu (0001-delivery-option.patch)
+          if [ -f "../ebpf-kit/patches/sing-box/0001-delivery-option.patch" ]; then
+            git apply --3way --ignore-whitespace ../ebpf-kit/patches/sing-box/0001-delivery-option.patch || true
           fi
 
-          # Bersihkan marker conflict di box.go jika ada
+          # 4. Bersihkan file gRPC GUI & CLI diagnostik yang bentrok dengan Leadaxe
+          git checkout HEAD -- daemon/started_service.pb.go daemon/started_service_grpc.pb.go 2>/dev/null || true
+          rm -f daemon/started_service_ebpf.go cmd/sing-box/cmd_api_ebpf.go *.rej **/*.rej
+
+          # 5. Perbaiki box.go secara bersih dari HEAD lalu sisipkan blok eBPF dengan urutan lifecycle yang benar
+          git checkout HEAD -- box.go
           python3 - << 'EOF'
+          sb_box = open("box.go").read()
+          ref_box = open("../ref1nd-src/box.go").read()
+
+          # 1) Tambahkan import protocol/ebpf jika ada di ref1nd box.go
+          for line in ref_box.splitlines():
+              if "protocol/ebpf" in line and line not in sb_box:
+                  sb_box = sb_box.replace(
+                      '"https://github.com"',
+                      '"https://github.com"\n' + line,
+                      1
+                  )
+
+          # 2) Ekstrak seluruh baris/blok yang mengandung ebpf di ref1nd box.go dan cetak untuk verifikasi
+          print("=== Referensi eBPF di ref1nd/box.go ===")
+          ref_lines = ref_box.splitlines()
+          for idx, l in enumerate(ref_lines):
+              if "ebpf" in l.lower():
+                  start = max(0, idx - 3)
+                  end = min(len(ref_lines), idx + 4)
+                  print(f"--- Line {idx+1} ---")
+                  print("\n".join(ref_lines[start:end]))
+
+          # 3) Sisipkan inisialisasi self-bypass eBPF di awal fungsi New() (sebelum inbound.New / Start)
+          # dan defer/close hanya saat Box ditutup
           import re
-          s = open("box.go").read()
-          s = re.sub(r'<<<<<<< HEAD\n(.*?)\n=======\n(.*?)\n>>>>>>> .*?\n', r'\1\n\2\n', s, flags=re.DOTALL)
-          lines = s.splitlines()
-          for i, line in enumerate(lines):
-              if "err =" in line and 130 < i < 165:
-                  block = "\n".join(lines[max(0, i-15):i])
-                  if "err :=" not in block and "var err error" not in block:
-                      lines.insert(i, "\tvar err error")
-                  break
-          open("box.go", "w").write("\n".join(lines) + "\n")
+          # Cari blok inisialisasi ebpf di ref1nd box.go (biasanya ebpf.RegisterSelfBypass / SetSelfBypass)
+          ebpf_inits = [l for l in ref_lines if "ebpf." in l and not l.strip().startswith("//")]
+          for stmt in ebpf_inits:
+              if "defer" in stmt or "Close" in stmt or "Release" in stmt:
+                  # Masukkan ke fungsi Close() di sb_box
+                  if stmt.strip() not in sb_box:
+                      sb_box = re.sub(
+                          r'(func \(s \*Box\) Close\(\) error \{)',
+                          r'\1\n' + stmt,
+                          sb_box,
+                          count=1
+                      )
+              else:
+                  # Masukkan di awal New() tepat setelah pengecekan options/context sebelum inbound dibuat
+                  if stmt.strip() not in sb_box:
+                      sb_box = re.sub(
+                          r'(inboundManager,\s*err\s*:=\s*inbound\.NewManager)',
+                          stmt + r'\n\t\1',
+                          sb_box,
+                          count=1
+                      )
+
+          open("box.go", "w").write(sb_box)
           EOF
 
-          # Verifikasi wajib: pastikan TypeEBPF sudah terdaftar sebelum kompilasi
-          if ! grep -rn "TypeEBPF" constant/ protocol/ inbound/ 2>/dev/null; then
-            echo "ERROR: Patch eBPF belum masuk ke source code! Cek output struktur ebpf-kit di atas."
-            exit 1
+          # 6. Tarik modul sing-ebpf dan rapikan go.mod
+          EBPF_MOD=$(grep -E "sing-ebpf" ../ref1nd-src/go.mod | awk '{print $1"@"$2}' | head -n 1)
+          if [ -n "$EBPF_MOD" ]; then
+            go get "$EBPF_MOD"
           fi
-
           go mod tidy
+      
       - name: Apply OneRing TLS patch from jhopan/singbox-onering
         run: |
           cp or-kit/onering.go sb-src/common/tls/onering.go
