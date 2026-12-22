@@ -65,7 +65,7 @@ jobs:
 
           # 3. Kembalikan file gRPC daemon GUI ke bawaan Leadaxe agar tidak bentrok tipe Protobuf
           git checkout HEAD -- daemon/started_service.pb.go daemon/started_service_grpc.pb.go 2>/dev/null || true
-          rm -f daemon/started_service_ebpf.go
+          rm -f daemon/started_service_ebpf.go cmd/sing-box/cmd_api_ebpf.go
 
           # 4. Perbaiki deklarasi 'err' di box.go jika terhapus/bentrok akibat patch
           python3 - << 'EOF'
