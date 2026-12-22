@@ -20,83 +20,45 @@ jobs:
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y clang llvm libbpf-dev linux-libc-dev
 
-      - name: Clone Leadaxe/sing-box-lx, reF1nd/sing-box, and jhopan/singbox-onering
+      - name: Clone Leadaxe/sing-box-lx, xiandu999-yu/sing-box-eBPF, and jhopan/singbox-onering
         run: |
           GH="https://github.com"
           git clone --recurse-submodules "${GH}/Leadaxe/sing-box-lx.git" sb-src
-          git clone "${GH}/reF1nd/sing-box.git" ref1nd-src
+          git clone --depth 1 "${GH}/xiandu999-yu/sing-box-eBPF.git" ebpf-kit
           git clone --depth 1 "${GH}/jhopan/singbox-onering.git" or-kit
 
-      - name: Sync to latest SagerNet/sing-box stable release
+      - name: Apply xiandu999-yu eBPF patches to Leadaxe/sing-box-lx
         run: |
           cd sb-src
-          git config user.email "builder@github.com"
-          git config user.name "GitHub Builder"
-          GH="https://github.com"
-          git remote add upstream "${GH}/SagerNet/sing-box.git"
-          git fetch upstream --tags
-          
-          # Otomatis mendeteksi rilis stabil terbaru (non-alpha/beta/rc) dari upstream
-          LATEST_UPSTREAM=$(git tag -l "v1.*" | grep -vE "alpha|beta|rc" | sort -V | tail -n 1)
-          echo "Syncing ke upstream terbaru: ${LATEST_UPSTREAM}"
-          echo "UPSTREAM_VER=${LATEST_UPSTREAM}" >> $GITHUB_ENV
-          
-          git merge "$LATEST_UPSTREAM" --no-edit || (git checkout --ours go.mod go.sum && git add go.mod go.sum && git commit -m "Merge upstream $LATEST_UPSTREAM") || true
-      
-      - name: Integrate eBPF from reF1nd into Leadaxe
-        run: |
-          cd sb-src
+          # Kunci di rilis stabil v1.14.10-lx.59 agar cocok dengan patch & gVisor OpenWrt
           git checkout v1.14.10-lx.59
           echo "UPSTREAM_VER=v1.14.10-lx.59" >> $GITHUB_ENV
 
-          # 1. Buat patch penuh dari commit eBPF di reF1nd/sing-box
-          cd ../ref1nd-src
-          EBPF_COMMIT=$(git log --all --grep="ebpf" -n 1 --format="%H")
-          if [ -z "$EBPF_COMMIT" ]; then
-            echo "Commit eBPF tidak ditemukan di reF1nd!"
-            exit 1
+          # Cek dan terapkan semua file patch dari xiandu999-yu/sing-box-eBPF/patches
+          if [ -d "../ebpf-kit/patches" ]; then
+            for p in ../ebpf-kit/patches/*.patch ../ebpf-kit/patches/*.diff; do
+              [ -f "$p" ] || continue
+              echo "Applying patch: $p"
+              git apply --3way --ignore-whitespace "$p" || patch -p1 --forward --ignore-whitespace < "$p" || true
+            done
           fi
-          git show "$EBPF_COMMIT" -- . ':!go.mod' ':!go.sum' > ../ebpf.patch
 
-          # 2. Terapkan patch eBPF ke Leadaxe/sing-box-lx
-          cd ../sb-src
-          git apply --3way --ignore-whitespace ../ebpf.patch || git apply --reject --ignore-whitespace ../ebpf.patch || true
-
-          # 3. Kembalikan file gRPC daemon GUI & hapus CLI diagnostik eBPF agar tidak bentrok
-          git checkout HEAD -- daemon/started_service.pb.go daemon/started_service_grpc.pb.go 2>/dev/null || true
-          rm -f daemon/started_service_ebpf.go cmd/sing-box/cmd_api_ebpf.go
-
-          # 4. Bersihkan konflik box.go, pastikan deklarasi 'err', dan cetak isi sekitar eBPF untuk verifikasi
+          # Perbaiki sisa conflict marker di box.go jika ada (pertahankan urutan self-bypass)
           python3 - << 'EOF'
           import re
-
           s = open("box.go").read()
-          # Ambil sisi incoming/kedua blok dari conflict marker tanpa menghilangkan baris kode
           s = re.sub(r'<<<<<<< HEAD\n(.*?)\n=======\n(.*?)\n>>>>>>> .*?\n', r'\1\n\2\n', s, flags=re.DOTALL)
-
           lines = s.splitlines()
-          # Hapus duplikasi baris kosong atau import ganda jika ada, lalu pastikan var err error ada sebelum baris 150
           for i, line in enumerate(lines):
               if "err =" in line and 130 < i < 165:
                   block = "\n".join(lines[max(0, i-15):i])
                   if "err :=" not in block and "var err error" not in block:
                       lines.insert(i, "\tvar err error")
                   break
-
           open("box.go", "w").write("\n".join(lines) + "\n")
           EOF
 
-          # Tampilkan konteks eBPF di box.go milik ref1nd dan sb-src di log Actions
-          echo "=== REF1ND box.go ==="
-          grep -n -C 8 -i "ebpf" ../ref1nd-src/box.go || true
-          echo "=== SB-SRC box.go ==="
-          grep -n -C 8 -i "ebpf" box.go || true
-
-          # 5. Tarik modul sing-ebpf dan rapikan go.mod
-          EBPF_MOD=$(grep -E "sing-ebpf" ../ref1nd-src/go.mod | awk '{print $1"@"$2}' | head -n 1)
-          if [ -n "$EBPF_MOD" ]; then
-            go get "$EBPF_MOD"
-          fi
+          # Rapikan modul Go (sing-ebpf ditarik otomatis jika ada di go.mod hasil patch)
           go mod tidy
 
       - name: Apply OneRing TLS patch from jhopan/singbox-onering
@@ -123,8 +85,8 @@ jobs:
         run: |
           cd sb-src
           MOD="github.com"
-          SB_VER="${UPSTREAM_VER:-v1.14.10}"
-          echo "RELEASE_TAG=${SB_VER}-lx-ebpf-onering" >> $GITHUB_ENV
+          SB_VER="${UPSTREAM_VER:-v1.14.10-lx.59}"
+          echo "RELEASE_TAG=${SB_VER}-ebpf-onering" >> $GITHUB_ENV
           
           TAGS="with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_acme,with_dhcp,with_ebpf,with_xhttp,with_awg,with_lx_command,with_lx_chain,with_trusttunnel,with_purego,badlinkname,tfogo_checklinkname0"
           
