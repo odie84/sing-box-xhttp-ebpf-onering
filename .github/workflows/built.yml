@@ -36,59 +36,84 @@ jobs:
           git checkout v1.14.10-lx.59
           echo "UPSTREAM_VER=v1.14.10-lx.59" >> $GITHUB_ENV
 
-          # 1. Buat patch penuh dari commit eBPF di reF1nd/sing-box
+          # 1. Buat patch penuh dari commit eBPF di reF1nd/sing-box (kecuali box.go & go.mod/go.sum)
           cd ../ref1nd-src
           EBPF_COMMIT=$(git log --all --grep="ebpf" -n 1 --format="%H")
-          git show "$EBPF_COMMIT" -- . ':!go.mod' ':!go.sum' > ../ebpf.patch
+          git show "$EBPF_COMMIT" -- . ':!box.go' ':!go.mod' ':!go.sum' > ../ebpf.patch
 
           # 2. Terapkan patch eBPF reF1nd ke Leadaxe/sing-box-lx
           cd ../sb-src
           git apply --3way --ignore-whitespace ../ebpf.patch || git apply --reject --ignore-whitespace ../ebpf.patch || true
 
-          # 3. Terapkan patch penyempurnaan dari xiandu999-yu (0001-delivery-option.patch)
-          if [ -f "../ebpf-kit/patches/sing-box/0001-delivery-option.patch" ]; then
-            git apply --3way --ignore-whitespace ../ebpf-kit/patches/sing-box/0001-delivery-option.patch || true
-          fi
-
-          # 4. Bersihkan file gRPC GUI & CLI diagnostik yang bentrok dengan Leadaxe
+          # 3. Bersihkan file gRPC GUI & CLI diagnostik yang bentrok dengan Leadaxe
           git checkout HEAD -- daemon/started_service.pb.go daemon/started_service_grpc.pb.go 2>/dev/null || true
           rm -f daemon/started_service_ebpf.go cmd/sing-box/cmd_api_ebpf.go *.rej **/*.rej
 
-          # 5. Perbaiki box.go secara bersih dari HEAD lalu sisipkan blok eBPF dengan urutan lifecycle yang benar
+          # 4. Terapkan 5 perubahan eksak box.go dari reF1nd secara presisi
           git checkout HEAD -- box.go
-          cd ../ref1nd-src
-          EBPF_COMMIT=$(git log --all --grep="ebpf" -n 1 --format="%H")
-          git show "$EBPF_COMMIT" -- box.go > ../box_ebpf.patch
-          echo "=== ISI box_ebpf.patch ==="
-          cat ../box_ebpf.patch
-
-          cd ../sb-src
-          git apply --3way --ignore-whitespace ../box_ebpf.patch || true
-
-          # Jika ada marker konflik git (<<<<<<< HEAD ... ======= ... >>>>>>>), gabungkan kedua blok secara utuh
           python3 - << 'EOF'
-          import re
           s = open("box.go").read()
-          def merge_conflict(m):
-              head_blk = m.group(1)
-              theirs_blk = m.group(2)
-              # Jika keduanya identik atau salah satu bagian dari yang lain, ambil yang lebih lengkap
-              if head_blk.strip() in theirs_blk:
-                  return theirs_blk + "\n"
-              if theirs_blk.strip() in head_blk:
-                  return head_blk + "\n"
-              return head_blk + "\n" + theirs_blk + "\n"
 
-          s = re.sub(r'<<<<<<< HEAD\n(.*?)\n=======\n(.*?)\n>>>>>>> .*?\n', merge_conflict, s, flags=re.DOTALL)
+          # Bagian 1: Ubah signature func New menjadi named return (instance *Box, err error)
+          assert "func New(options Options) (*Box, error) {" in s, "Signature New tidak ditemukan"
+          s = s.replace("func New(options Options) (*Box, error) {", "func New(options Options) (instance *Box, err error) {", 1)
+
+          # Bagian 2: Ubah err := checkDebugOptions menjadi err = checkDebugOptions (karena err sudah di return signature)
+          assert "err := checkDebugOptions(debugOptions)" in s, "checkDebugOptions tidak ditemukan"
+          s = s.replace("err := checkDebugOptions(debugOptions)", "err = checkDebugOptions(debugOptions)", 1)
+
+          # Bagian 3: Tambahkan PrepareEBPFSelfBypass & defer rollback tepat sebelum service.MustRegister[adapter.NetworkManager]
+          target_net = "service.MustRegister[adapter.NetworkManager](ctx, networkManager)"
+          assert target_net in s, "MustRegister NetworkManager tidak ditemukan"
+          prep_ebpf = """if err = dialer.PrepareEBPFSelfBypass(networkManager, options.Inbounds); err != nil {
+          \t\treturn nil, E.Cause(err, "prepare eBPF self-bypass")
+          \t}
+          \tselfBypassOwnerTransferred := false
+          \tdefer func() {
+          \t\tif selfBypassOwnerTransferred {
+          \t\t\treturn
+          \t\ }
+          \t\tif closeErr := dialer.CloseUnclaimedEBPFSelfBypass(networkManager); closeErr != nil {
+          \t\t\terr = E.Errors(err, E.Cause(closeErr, "rollback eBPF self-bypass"))
+          \t\t}
+          \t}()
+          \t"""
+          s = s.replace(target_net, prep_ebpf + target_net, 1)
+
+          # Bagian 4: Ubah instance := &Box{ menjadi instance = &Box{
+          assert "instance := &Box{" in s, "instance := &Box{ tidak ditemukan"
+          s = s.replace("instance := &Box{", "instance = &Box{", 1)
+
+          # Bagian 5: Daftarkan CloseUnclaimedEBPFSelfBypass di scope & set selfBypassOwnerTransferred = true
+          target_scope = "service.MustRegisterPtr(ctx, instance.scope)"
+          assert target_scope in s, "MustRegisterPtr instance.scope tidak ditemukan"
+          scope_ebpf = """service.MustRegisterPtr(ctx, instance.scope)
+          \tinstance.scope.Add(func() error {
+          \t\treturn E.Errors(
+          \t\t\tdialer.CloseUnclaimedEBPFSelfBypass(networkManager),
+          \t\t\tretryRetainedEBPFResourcesOnClose(),
+          \t\t)
+          \t})
+          \tselfBypassOwnerTransferred = true"""
+          s = s.replace(target_scope, scope_ebpf, 1)
+
+          # Bagian 6: Tambahkan retryRetainedEBPFResources() di awal preStart()
+          target_prestart = "func (s *Box) preStart() error {"
+          assert target_prestart in s, "preStart() tidak ditemukan"
+          prestart_ebpf = """func (s *Box) preStart() error {
+          \tif err := retryRetainedEBPFResources(); err != nil {
+          \t\treturn err
+          \t}"""
+          s = s.replace(target_prestart, prestart_ebpf, 1)
+
           open("box.go", "w").write(s)
+          print("Sukses menerapkan seluruh 6 blok eBPF ke box.go!")
           EOF
 
-          # Cek sintaks Go di box.go langsung dengan gofmt sebelum compile penuh
+          # Cek sintaks Go di box.go
           gofmt -e box.go > /dev/null
-          echo "=== VERIFIKASI box.go ==="
-          grep -n -C 5 -i "ebpf" box.go
-          
-          # 6. Tarik modul sing-ebpf dan rapikan go.mod
+
+          # 5. Tarik modul sing-ebpf dan rapikan go.mod
           EBPF_MOD=$(grep -E "sing-ebpf" ../ref1nd-src/go.mod | awk '{print $1"@"$2}' | head -n 1)
           if [ -n "$EBPF_MOD" ]; then
             go get "$EBPF_MOD"
