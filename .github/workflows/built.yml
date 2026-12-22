@@ -56,8 +56,6 @@ jobs:
 
           # 5. Perbaiki box.go secara bersih dari HEAD lalu sisipkan blok eBPF dengan urutan lifecycle yang benar
           git checkout HEAD -- box.go
-          
-          # Ekstrak seluruh blok penambahan di box.go milik reF1nd terhadap induk commit-nya
           cd ../ref1nd-src
           EBPF_COMMIT=$(git log --all --grep="ebpf" -n 1 --format="%H")
           git show "$EBPF_COMMIT" -- box.go > ../box_ebpf.patch
@@ -65,53 +63,30 @@ jobs:
           cat ../box_ebpf.patch
 
           cd ../sb-src
-          # Terapkan patch khusus box.go dan tangani jika ada hunk yang meleset
-          if ! git apply --ignore-whitespace ../box_ebpf.patch 2>/dev/null; then
-            python3 - << 'EOF'
+          git apply --3way --ignore-whitespace ../box_ebpf.patch || true
+
+          # Jika ada marker konflik git (<<<<<<< HEAD ... ======= ... >>>>>>>), gabungkan kedua blok secara utuh
+          python3 - << 'EOF'
           import re
+          s = open("box.go").read()
+          def merge_conflict(m):
+              head_blk = m.group(1)
+              theirs_blk = m.group(2)
+              # Jika keduanya identik atau salah satu bagian dari yang lain, ambil yang lebih lengkap
+              if head_blk.strip() in theirs_blk:
+                  return theirs_blk + "\n"
+              if theirs_blk.strip() in head_blk:
+                  return head_blk + "\n"
+              return head_blk + "\n" + theirs_blk + "\n"
 
-          sb_box = open("box.go").read()
-          patch_txt = open("../box_ebpf.patch").read()
-
-          # Ambil semua baris '+' dari patch (kecuali header +++ b/box.go)
-          added_imports = []
-          added_body = []
-          for line in patch_txt.splitlines():
-              if line.startswith("+++") or not line.startswith("+"):
-                  continue
-              code = line[1:]
-              if '"https://github.com' in code:
-                  added_imports.append(code)
-              elif code.strip():
-                  added_body.append(code)
-
-          # 1) Sisipkan import yang hilang
-          for imp in added_imports:
-              if imp.strip() not in sb_box:
-                  sb_box = sb_box.replace('"https://github.com"', '"https://github.com"\n' + imp, 1)
-
-          # 2) Sisipkan pemanggilan persiapan eBPF sebelum inisialisasi inbound/outbound
-          # dan defer/close sebelum return di New() atau di Close()
-          prep_code = "\n".join([l for l in added_body if "defer" not in l and "Close" not in l and "Release" not in l])
-          cleanup_code = "\n".join([l for l in added_body if "defer" in l or "Close" in l or "Release" in l])
-
-          if prep_code:
-              # Cari titik sebelum inboundManager atau outboundManager dibuat
-              if "inboundManager, err :=" in sb_box:
-                  sb_box = sb_box.replace("inboundManager, err :=", prep_code + "\n\tinboundManager, err :=", 1)
-              elif "inbound.NewManager" in sb_box:
-                  sb_box = re.sub(r'(\n\s*inboundManager[^\n]*inbound\.NewManager)', "\n" + prep_code + r'\1', sb_box, count=1)
-
-          if cleanup_code:
-              sb_box = re.sub(r'(func \([^)]+\) Close\(\) error \{)', r'\1\n' + cleanup_code, sb_box, count=1)
-
-          open("box.go", "w").write(sb_box)
+          s = re.sub(r'<<<<<<< HEAD\n(.*?)\n=======\n(.*?)\n>>>>>>> .*?\n', merge_conflict, s, flags=re.DOTALL)
+          open("box.go", "w").write(s)
           EOF
-          fi
 
-          # Verifikasi wajib: pastikan fungsi persiapan ebpf sudah masuk ke box.go
+          # Cek sintaks Go di box.go langsung dengan gofmt sebelum compile penuh
+          gofmt -e box.go > /dev/null
           echo "=== VERIFIKASI box.go ==="
-          grep -n -C 3 -i "ebpf" box.go
+          grep -n -C 5 -i "ebpf" box.go
           
           # 6. Tarik modul sing-ebpf dan rapikan go.mod
           EBPF_MOD=$(grep -E "sing-ebpf" ../ref1nd-src/go.mod | awk '{print $1"@"$2}' | head -n 1)
