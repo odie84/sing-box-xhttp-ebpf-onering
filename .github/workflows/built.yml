@@ -91,6 +91,9 @@ jobs:
             -ldflags="-s -w -X ${MOD}/sagernet/sing-box/constant.Version=${SB_VER}-ebpf-xhttp-onering" \
             -o ../sing-box-ebpf-xhttp-onering-linux-arm64 ./cmd/sing-box
       
+      - name: Verify binary exists
+        run: ls -lh sing-box-ebpf-xhttp-onering-linux-arm64
+      
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
