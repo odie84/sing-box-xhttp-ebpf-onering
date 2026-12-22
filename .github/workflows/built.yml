@@ -53,7 +53,7 @@ jobs:
           cp -f ../lx-src/common/dialer/*lx*.go common/dialer/ 2>/dev/null || true
           rm -f common/dialer/conntest_lx.go
 
-          # 3. Tambahkan V2RayTransportTypeXHTTP = "xhttp" ke constant/v2ray.go
+          # 3. Tambahkan V2RayTransportTypeXHTTP, opsi XHTTP, dan daftarkan di transport/v2ray
           python3 - << 'EOF'
           import glob, os, re, shutil
 
@@ -81,16 +81,33 @@ jobs:
               with open("option/lx_sniff_guard.go", "a") as f:
                   f.write("\ntype LXResolved struct {\n\tSniffGuard LXSniffGuardResolved\n}\n")
 
-          # C. Daftarkan blank import v2rayxhttp
-          for cand in ["include/outbound.go", "include/inbound.go", "cmd/sing-box/cmd.go"]:
-              if os.path.exists(cand):
-                  rs = open(cand).read()
-                  imp_line = '\t_ "github.com/sagernet/sing-box/transport/v2rayxhttp"'
-                  if "transport/v2rayxhttp" not in rs:
-                      rs = rs.replace("import (", "import (\n" + imp_line, 1)
-                      open(cand, "w").write(rs)
-                      print(f"Registered blank import v2rayxhttp in {cand}")
-                  break
+          # D. Sesuaikan transport/v2rayxhttp/http3.go untuk API TLS sing-box v1.15
+          h3_file = "transport/v2rayxhttp/http3.go"
+          if os.path.exists(h3_file):
+              h3 = open(h3_file).read()
+              h3 = h3.replace("tls.STDConfigForQUIC", "tls.STDConfig")
+              quic_txt = open("common/tls/quic.go").read() if os.path.exists("common/tls/quic.go") else ""
+              if "ErrECHOverQUIC" in h3 and "ErrECHOverQUIC" not in quic_txt:
+                  h3 = h3.replace("tls.ErrECHOverQUIC", 'E.New("ECH is not supported over QUIC")')
+              open(h3_file, "w").write(h3)
+
+          # E. Ganti register.go (v1.14 RegisterClient) dengan registrasi langsung di transport/v2ray/transport.go (v1.15)
+          if os.path.exists("transport/v2rayxhttp/register.go"):
+              os.remove("transport/v2rayxhttp/register.go")
+
+          v2_file = "transport/v2ray/transport.go"
+          if os.path.exists(v2_file):
+              v2 = open(v2_file).read()
+              pkg_xhttp = "github.com" + "/sagernet/sing-box/transport/v2rayxhttp"
+              if pkg_xhttp not in v2:
+                  v2 = v2.replace("import (", f'import (\n\t"{pkg_xhttp}"', 1)
+              if "V2RayTransportTypeXHTTP" not in v2:
+                  v2 = v2.replace(
+                      "case C.V2RayTransportTypeHTTP:",
+                      "case C.V2RayTransportTypeXHTTP:\n\t\treturn v2rayxhttp.NewClient(ctx, dialer, serverAddr, options.XHTTPOptions, tlsConfig)\n\tcase C.V2RayTransportTypeHTTP:",
+                      1
+                  )
+              open(v2_file, "w").write(v2)
           EOF
 
           # 4. Sinkronkan dependensi go.mod
