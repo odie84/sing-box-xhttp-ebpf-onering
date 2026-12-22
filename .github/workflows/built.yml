@@ -56,55 +56,63 @@ jobs:
 
           # 5. Perbaiki box.go secara bersih dari HEAD lalu sisipkan blok eBPF dengan urutan lifecycle yang benar
           git checkout HEAD -- box.go
-          python3 - << 'EOF'
+          
+          # Ekstrak seluruh blok penambahan di box.go milik reF1nd terhadap induk commit-nya
+          cd ../ref1nd-src
+          EBPF_COMMIT=$(git log --all --grep="ebpf" -n 1 --format="%H")
+          git show "$EBPF_COMMIT" -- box.go > ../box_ebpf.patch
+          echo "=== ISI box_ebpf.patch ==="
+          cat ../box_ebpf.patch
+
+          cd ../sb-src
+          # Terapkan patch khusus box.go dan tangani jika ada hunk yang meleset
+          if ! git apply --ignore-whitespace ../box_ebpf.patch 2>/dev/null; then
+            python3 - << 'EOF'
           import re
 
           sb_box = open("box.go").read()
-          ref_box = open("../ref1nd-src/box.go").read()
+          patch_txt = open("../box_ebpf.patch").read()
 
-          # 1) Salin semua import tambahan dari ref1nd/box.go yang belum ada di sb_box (misal adapter, protocol/ebpf, dll)
-          ref_imports = re.findall(r'^\s*"[^"]+"\s*$', ref_box, flags=re.MULTILINE)
-          for imp in ref_imports:
-              pkg = imp.strip()
-              if pkg not in sb_box and ("ebpf" in pkg or "adapter" in pkg):
+          # Ambil semua baris '+' dari patch (kecuali header +++ b/box.go)
+          added_imports = []
+          added_body = []
+          for line in patch_txt.splitlines():
+              if line.startswith("+++") or not line.startswith("+"):
+                  continue
+              code = line[1:]
+              if '"https://github.com' in code:
+                  added_imports.append(code)
+              elif code.strip():
+                  added_body.append(code)
+
+          # 1) Sisipkan import yang hilang
+          for imp in added_imports:
+              if imp.strip() not in sb_box:
                   sb_box = sb_box.replace('"https://github.com"', '"https://github.com"\n' + imp, 1)
 
-          # 2) Ambil seluruh isi blok sebelum dan sesudah inbound.NewManager di ref1nd/box.go
-          # Cetak fungsi New() dari ref1nd/box.go agar terlihat jelas jika butuh penyesuaian
-          new_match_ref = re.search(r'func New\(options Options\) \(\*Box, error\) \{.*?\n\}', ref_box, flags=re.DOTALL)
-          close_match_ref = re.search(r'func \(s \*Box\) Close\(\) error \{.*?\n\}', ref_box, flags=re.DOTALL)
+          # 2) Sisipkan pemanggilan persiapan eBPF sebelum inisialisasi inbound/outbound
+          # dan defer/close sebelum return di New() atau di Close()
+          prep_code = "\n".join([l for l in added_body if "defer" not in l and "Close" not in l and "Release" not in l])
+          cleanup_code = "\n".join([l for l in added_body if "defer" in l or "Close" in l or "Release" in l])
 
-          if new_match_ref:
-              ref_new_body = new_match_ref.group(0)
-              print("=== ISI func New() di ref1nd/box.go ===")
-              for idx, line in enumerate(ref_new_body.splitlines()):
-                  if any(k in line.lower() for k in ["ebpf", "bypass", "inbound", "outbound", "ctx"]):
-                      print(f"{idx}: {line}")
+          if prep_code:
+              # Cari titik sebelum inboundManager atau outboundManager dibuat
+              if "inboundManager, err :=" in sb_box:
+                  sb_box = sb_box.replace("inboundManager, err :=", prep_code + "\n\tinboundManager, err :=", 1)
+              elif "inbound.NewManager" in sb_box:
+                  sb_box = re.sub(r'(\n\s*inboundManager[^\n]*inbound\.NewManager)', "\n" + prep_code + r'\1', sb_box, count=1)
 
-              # Cari baris persiapan eBPF di ref1nd func New() (semua baris yang menyebut ebpf atau bypass)
-              prep_lines = []
-              for line in ref_new_body.splitlines():
-                  if ("ebpf" in line.lower() or "bypass" in line.lower()) and not line.strip().startswith("//"):
-                      prep_lines.append(line)
-
-              if prep_lines:
-                  prep_block = "\n".join(prep_lines)
-                  # Sisipkan tepat sebelum pembuatan outboundManager atau inboundManager di sb_box
-                  if "outboundManager, err :=" in sb_box:
-                      sb_box = sb_box.replace("outboundManager, err :=", prep_block + "\n\toutboundManager, err :=", 1)
-                  elif "inboundManager, err :=" in sb_box:
-                      sb_box = sb_box.replace("inboundManager, err :=", prep_block + "\n\tinboundManager, err :=", 1)
-
-          if close_match_ref:
-              ref_close_body = close_match_ref.group(0)
-              close_lines = [l for l in ref_close_body.splitlines() if ("ebpf" in l.lower() or "bypass" in l.lower()) and not l.strip().startswith("//")]
-              if close_lines:
-                  close_block = "\n".join(close_lines)
-                  sb_box = re.sub(r'(func \(s \*Box\) Close\(\) error \{)', r'\1\n' + close_block, sb_box, count=1)
+          if cleanup_code:
+              sb_box = re.sub(r'(func \([^)]+\) Close\(\) error \{)', r'\1\n' + cleanup_code, sb_box, count=1)
 
           open("box.go", "w").write(sb_box)
           EOF
+          fi
 
+          # Verifikasi wajib: pastikan fungsi persiapan ebpf sudah masuk ke box.go
+          echo "=== VERIFIKASI box.go ==="
+          grep -n -C 3 -i "ebpf" box.go
+          
           # 6. Tarik modul sing-ebpf dan rapikan go.mod
           EBPF_MOD=$(grep -E "sing-ebpf" ../ref1nd-src/go.mod | awk '{print $1"@"$2}' | head -n 1)
           if [ -n "$EBPF_MOD" ]; then
