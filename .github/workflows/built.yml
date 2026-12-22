@@ -93,9 +93,14 @@ jobs:
 
           # C. Daftarkan blank import _ "github.com/sagernet/sing-box/transport/v2rayxhttp" di transport/v2ray/ atau include/
           reg_target = ""
-          for cand in ["transport/v2ray/transport.go", "include/v2ray.go", "include/outbound.go"]:
+          for cand in ["include/outbound.go", "include/inbound.go", "cmd/sing-box/cmd.go"]:
               if os.path.exists(cand):
-                  reg_target = cand
+                  rs = open(cand).read()
+                  imp_line = '\t_ "github.com/sagernet/sing-box/transport/v2rayxhttp"'
+                  if "transport/v2rayxhttp" not in rs:
+                      rs = rs.replace("import (", "import (\n" + imp_line, 1)
+                      open(cand, "w").write(rs)
+                      print(f"Registered blank import v2rayxhttp in {cand}")
                   break
           if reg_target:
               rs = open(reg_target).read()
