@@ -1,4 +1,4 @@
-name: Build sing-box Latest + XHTTP + eBPF + OneRing (ARM64)
+name: Build sing-box + XHTTP + eBPF + OneRing (ARM64)
 
 on:
   push:
@@ -41,7 +41,7 @@ jobs:
           echo "UPSTREAM_VER=${LATEST_UPSTREAM}" >> $GITHUB_ENV
           
           git merge "$LATEST_UPSTREAM" --no-edit || (git checkout --ours go.mod go.sum && git add go.mod go.sum && git commit -m "Merge upstream $LATEST_UPSTREAM") || true
-
+      
       - name: Integrate eBPF from reF1nd into Leadaxe
         run: |
           cd ref1nd-src
