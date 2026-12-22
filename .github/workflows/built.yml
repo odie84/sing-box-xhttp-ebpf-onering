@@ -89,15 +89,15 @@ jobs:
             -tags "${TAGS}" \
             -trimpath \
             -ldflags="-s -w -X ${MOD}/sagernet/sing-box/constant.Version=${SB_VER}-ebpf-xhttp-onering" \
-            -o ../sing-box-ebpf-xhttp-onering-linux-arm64 ./cmd/sing-box
+            -o ../sing-box-ebpf-onering-linux-arm64 ./cmd/sing-box
       
       - name: Verify binary exists
-        run: ls -lh sing-box-ebpf-xhttp-onering-linux-arm64
+        run: ls -lh sing-box-ebpf-onering-linux-arm64
       
       - name: Publish to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: Sing-box-XHTTP-eBPF-Onering (AArch64 Standalone)
+          name: Sing-box-eBPF-Onering (AArch64 Standalone)
           files: sing-box-ebpf-onering-linux-arm64
           make_latest: true
