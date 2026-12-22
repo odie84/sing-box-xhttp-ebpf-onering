@@ -40,14 +40,27 @@ jobs:
           fi
 
           # 2. Salin paket transport/xhttp secara utuh dari Leadaxe
-          mkdir -p transport/xhttp
-          cp -rf ../lx-src/transport/xhttp/* transport/xhttp/
+          cd ../lx-src
+          find . -iname "*xhttp*" -not -path '*/.*' | while read -r item; do
+            if [ -d "$item" ]; then
+              mkdir -p "../sb-src/$item"
+              cp -rf "$item"/* "../sb-src/$item/" 2>/dev/null || true
+            elif [ -f "$item" ]; then
+              mkdir -p "../sb-src/$(dirname "$item")"
+              cp -f "$item" "../sb-src/$item"
+            fi
+          done
 
-          # 3. Daftarkan TypeXHTTP dan opsi XHTTP ke reF1nd tanpa menyentuh file inbound/ebpf
+          # 3. Cetak semua file di lx-src yang mengandung TypeXHTTP agar kita tahu lokasi persis registrasinya
+          cd ../sb-src
+          echo "=== Lokasi TypeXHTTP di Leadaxe ==="
+          grep -rn "TypeXHTTP" ../lx-src/constant/ ../lx-src/option/ ../lx-src/transport/ ../lx-src/include/ 2>/dev/null || true
+
+          # Daftarkan TypeXHTTP dan opsi XHTTP ke reF1nd tanpa menyentuh file inbound/ebpf
           python3 - << 'EOF'
-          import glob, re
+          import glob, os, re
 
-          # A. Tambahkan TypeXHTTP = "xhttp" di constant/proxy.go (atau constant/transport.go)
+          # A. Tambahkan TypeXHTTP = "xhttp" di constant/
           for fn in glob.glob("constant/*.go"):
               s = open(fn).read()
               if 'TypeHTTP' in s and 'TypeXHTTP' not in s:
@@ -56,47 +69,40 @@ jobs:
                   print(f"Added TypeXHTTP to {fn}")
                   break
 
-          # B. Salin struct V2RayXHTTPOptions dari Leadaxe/option ke option/
-          lx_opt_files = glob.glob("../lx-src/option/*transport*.go") + glob.glob("../lx-src/option/*xhttp*.go")
-          for lfn in lx_opt_files:
-              ls = open(lfn).read()
-              if "V2RayXHTTPOptions" in ls:
-                  # Salin file opsi xhttp jika terpisah, atau ekstrak struct-nya
-                  if "xhttp" in lfn:
-                      import shutil
-                      shutil.copy(lfn, "option/")
-                      print(f"Copied {lfn} to option/")
-
-          # Jika V2RayXHTTPOptions ada di option/v2ray_transport.go milik Leadaxe, salin definisi struct & switch-nya
+          # B. Salin struct V2RayXHTTPOptions & case C.TypeXHTTP di option/v2ray_transport.go
           if os.path.exists("../lx-src/option/v2ray_transport.go") and os.path.exists("option/v2ray_transport.go"):
               ls = open("../lx-src/option/v2ray_transport.go").read()
               ss = open("option/v2ray_transport.go").read()
               if "XHTTPOptions" in ls and "XHTTPOptions" not in ss:
-                  # Ambil field XHTTPOptions di V2RayTransportOptions
                   ss = ss.replace("HTTPOptions", "HTTPOptions\n\tXHTTPOptions V2RayXHTTPOptions `json:\"-\"`", 1)
-                  # Ambil case C.TypeXHTTP
                   ss = ss.replace("case C.TypeHTTP:", "case C.TypeXHTTP:\n\t\to.XHTTPOptions = o.rawMessage\n\tcase C.TypeHTTP:", 1)
-                  # Ambil struct V2RayXHTTPOptions di bagian bawah file
                   m = re.search(r'(type V2RayXHTTPOptions struct \{.*)', ls, flags=re.DOTALL)
                   if m:
                       ss = ss + "\n\n" + m.group(1)
                   open("option/v2ray_transport.go", "w").write(ss)
                   print("Patched option/v2ray_transport.go")
 
-          # C. Daftarkan xhttp di transport/v2ray/ atau transport/registry
+          # C. Daftarkan xhttp client di transport/
+          lx_reg_files = glob.glob("../lx-src/transport/**/*.go", recursive=True) + glob.glob("../lx-src/include/*.go")
+          xhttp_import = ""
+          xhttp_case = ""
+          for lfn in lx_reg_files:
+              ls = open(lfn).read()
+              if "TypeXHTTP" in ls and "NewClient" in ls:
+                  m_imp = re.search(r'^\s*(?:[a-zA-Z0-9_]+\s+)?"[^"]*xhttp[^"]*"', ls, flags=re.MULTILINE)
+                  if m_imp:
+                      xhttp_import = m_imp.group(0)
+                  m_case = re.search(r'(case C\.TypeXHTTP:.*?return [^\n]+)', ls, flags=re.DOTALL)
+                  if m_case:
+                      xhttp_case = m_case.group(1)
+                  break
+
           for tfn in glob.glob("transport/**/*.go", recursive=True):
               ts = open(tfn).read()
-              if "v2rayhttp.NewClient" in ts and "xhttp" not in ts:
-                  ts = ts.replace(
-                      '"https://github.com"',
-                      '"https://github.com"\n\t"https://github.com"',
-                      1
-                  )
-                  ts = ts.replace(
-                      "case C.TypeHTTP:",
-                      "case C.TypeXHTTP:\n\t\treturn xhttp.NewClient(ctx, dialer, serverAddr, options.XHTTPOptions, tlsConfig)\n\tcase C.TypeHTTP:",
-                      1
-                  )
+              if "v2rayhttp.NewClient" in ts and "TypeXHTTP" not in ts and xhttp_case:
+                  if xhttp_import and xhttp_import.strip() not in ts:
+                      ts = ts.replace('"https://github.com"', '"https://github.com"\n' + xhttp_import, 1)
+                  ts = ts.replace("case C.TypeHTTP:", xhttp_case + "\n\tcase C.TypeHTTP:", 1)
                   open(tfn, "w").write(ts)
                   print(f"Registered xhttp client in {tfn}")
           EOF
