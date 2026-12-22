@@ -88,12 +88,17 @@ jobs:
               txt = open(tls_f).read()
               if "func STDConfigForQUIC" in txt:
                   m_fn = re.search(r'(func STDConfigForQUIC\(.*?^\})', txt, flags=re.MULTILINE | re.DOTALL)
+                  m_iface = re.search(r'(type lxSTDConvertible interface \{.*?\})', txt, flags=re.DOTALL)
                   if m_fn:
                       pkg_exc = GH_PREFIX + "/sagernet/sing/common/exceptions"
-                      extra = f'package tls\n\nimport (\n\t"crypto/tls"\n\n\tE "{pkg_exc}"\n)\n\n'
+                      extra = f'package tls\n\nimport (\n\tE "{pkg_exc}"\n)\n\n'
                       quic_existing = open("common/tls/quic.go").read() if os.path.exists("common/tls/quic.go") else ""
                       if "ErrECHOverQUIC" not in quic_existing:
                           extra += 'var ErrECHOverQUIC = E.New("ECH is not supported over QUIC")\n\n'
+                      if m_iface:
+                          extra += m_iface.group(1) + "\n\n"
+                      else:
+                          extra += "type lxSTDConvertible interface {\n\tSTDConfig() (*STDConfig, error)\n}\n\n"
                       with open("common/tls/quic_lx.go", "w") as f:
                           f.write(extra + m_fn.group(1) + "\n")
                       print("Generated common/tls/quic_lx.go with STDConfigForQUIC")
