@@ -53,6 +53,7 @@ jobs:
           python3 - << 'EOF'
           import os, re
 
+          # A. constant/v2ray.go (gunakan regex spasi fleksibel agar pasti masuk)
           cfile = "constant/v2ray.go"
           cs = open(cfile).read()
           if "V2RayTransportTypeXHTTP" not in cs:
