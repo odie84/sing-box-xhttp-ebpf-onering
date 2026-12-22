@@ -29,21 +29,28 @@ jobs:
 
       - name: Apply xiandu999-yu eBPF patches to Leadaxe/sing-box-lx
         run: |
+          echo "=== Struktur isi ebpf-kit ==="
+          find ebpf-kit -maxdepth 3 -not -path '*/.*'
+
           cd sb-src
-          # Kunci di rilis stabil v1.14.10-lx.59 agar cocok dengan patch & gVisor OpenWrt
           git checkout v1.14.10-lx.59
           echo "UPSTREAM_VER=v1.14.10-lx.59" >> $GITHUB_ENV
 
-          # Cek dan terapkan semua file patch dari xiandu999-yu/sing-box-eBPF/patches
-          if [ -d "../ebpf-kit/patches" ]; then
-            for p in ../ebpf-kit/patches/*.patch ../ebpf-kit/patches/*.diff; do
-              [ -f "$p" ] || continue
-              echo "Applying patch: $p"
-              git apply --3way --ignore-whitespace "$p" || patch -p1 --forward --ignore-whitespace < "$p" || true
-            done
+          # Cari semua file .patch atau .diff secara rekursif di ebpf-kit
+          find ../ebpf-kit -type f \( -name "*.patch" -o -name "*.diff" \) | sort | while read -r p; do
+            echo "Mencoba patch: $p"
+            git apply --3way --ignore-whitespace "$p" 2>/dev/null || \
+            patch -p1 --forward --ignore-whitespace < "$p" 2>/dev/null || \
+            patch -p2 --forward --ignore-whitespace < "$p" 2>/dev/null || \
+            echo "Patch dilewati/konflik sebagian: $p"
+          done
+
+          # Salin file .go baru dari ebpf-kit jika ada (misal dari folder OpenWrt/sing-box atau probe)
+          if [ -d "../ebpf-kit/OpenWrt/sing-box/files" ]; then
+            cp -rn ../ebpf-kit/OpenWrt/sing-box/files/* . 2>/dev/null || true
           fi
 
-          # Perbaiki sisa conflict marker di box.go jika ada (pertahankan urutan self-bypass)
+          # Bersihkan marker conflict di box.go jika ada
           python3 - << 'EOF'
           import re
           s = open("box.go").read()
@@ -58,9 +65,13 @@ jobs:
           open("box.go", "w").write("\n".join(lines) + "\n")
           EOF
 
-          # Rapikan modul Go (sing-ebpf ditarik otomatis jika ada di go.mod hasil patch)
-          go mod tidy
+          # Verifikasi wajib: pastikan TypeEBPF sudah terdaftar sebelum kompilasi
+          if ! grep -rn "TypeEBPF" constant/ protocol/ inbound/ 2>/dev/null; then
+            echo "ERROR: Patch eBPF belum masuk ke source code! Cek output struktur ebpf-kit di atas."
+            exit 1
+          fi
 
+          go mod tidy
       - name: Apply OneRing TLS patch from jhopan/singbox-onering
         run: |
           cp or-kit/onering.go sb-src/common/tls/onering.go
