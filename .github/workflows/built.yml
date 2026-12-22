@@ -67,8 +67,11 @@ jobs:
               open(cfile, "w").write(cs)
 
           # B. option/v2ray_transport.go (pakai langsung file option/v2ray_transport.go dari Leadaxe)
-          import shutil
+          import glob, shutil
           shutil.copy("../lx-src/option/v2ray_transport.go", "option/v2ray_transport.go")
+          for opt_xhttp in glob.glob("../lx-src/option/*xhttp*.go"):
+              shutil.copy(opt_xhttp, "option/")
+              print(f"Copied {opt_xhttp} to option/")
 
           # C. Daftarkan blank import _ "github.com/sagernet/sing-box/transport/v2rayxhttp" di transport/v2ray/ atau include/
           reg_target = ""
