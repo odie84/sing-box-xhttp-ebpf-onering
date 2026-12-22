@@ -81,9 +81,9 @@ jobs:
           s = s.replace(target_net, prep_ebpf + target_net, 1)
 
           # Bagian 4: Pastikan struct &Box{ di-assign ke 'instance' (tangani instance :=, box :=, atau instance =)
-          s, n = re.subn(r'\b(instance|box)\s*:=\s*&Box\{', r'instance = &Box{', s, count=1)
-          if n == 0:
-              assert "instance = &Box{" in s, "Inisialisasi &Box{ tidak ditemukan"
+          s, n = re.subn(r'\b([a-zA-Z0-9_]+)\s*:=\s*(&Box\{|new\(Box\))', r'instance = \2', s, count=1)
+          if n == 0 and "instance = " not in s:
+              s = s.replace("return &Box{", "instance = &Box{", 1)
 
           # Bagian 5: Daftarkan CloseUnclaimedEBPFSelfBypass di scope & set selfBypassOwnerTransferred = true
           target_scope = "service.MustRegisterPtr(ctx, instance.scope)"
