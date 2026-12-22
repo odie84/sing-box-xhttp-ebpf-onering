@@ -69,9 +69,10 @@ jobs:
           # B. option/v2ray_transport.go (pakai langsung file option/v2ray_transport.go dari Leadaxe)
           import glob, shutil
           shutil.copy("../lx-src/option/v2ray_transport.go", "option/v2ray_transport.go")
-          for opt_extra in glob.glob("../lx-src/option/*xhttp*.go") + glob.glob("../lx-src/option/*lx*.go"):
-              shutil.copy(opt_extra, "option/")
-              print(f"Copied {opt_extra} to option/")
+          for opt_file in glob.glob("../lx-src/option/*.go"):
+              if "xhttp" in opt_file or "LXSniffGuard" in open(opt_file).read():
+                  shutil.copy(opt_file, "option/")
+                  print(f"Copied {opt_file} to option/")
 
           # C. Daftarkan blank import _ "github.com/sagernet/sing-box/transport/v2rayxhttp" di transport/v2ray/ atau include/
           reg_target = ""
