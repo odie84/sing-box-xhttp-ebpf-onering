@@ -69,22 +69,19 @@ jobs:
           # B. option/v2ray_transport.go (pakai langsung file option/v2ray_transport.go dari Leadaxe)
           import glob, re, shutil
           shutil.copy("../lx-src/option/v2ray_transport.go", "option/v2ray_transport.go")
-          for opt_file in glob.glob("../lx-src/option/*xhttp*.go"):
+          for opt_file in glob.glob("../lx-src/option/*xhttp*.go") + glob.glob("../lx-src/option/*sniff_guard*.go"):
               shutil.copy(opt_file, "option/")
               print(f"Copied {opt_file} to option/")
 
-          # Ekstrak hanya definisi type LXSniffGuard* dari lx-src/option/
-          sniff_types = []
-          for opt_file in glob.glob("../lx-src/option/*.go"):
-              txt = open(opt_file).read()
-              for m in re.finditer(r'(type _?LXSniffGuard[^\n]+\{.*?\n\}|type _?LXSniffGuard[^\n]+)', txt, flags=re.DOTALL):
-                  sniff_types.append(m.group(0))
-          if sniff_types:
+          # Pastikan konstanta LXSniffGuard* dan tipe Resolved ikut tersalin jika berada di option/lx.go
+          lx_main = open("../lx-src/option/lx.go").read()
+          m_sniff = re.search(r'(type LXSniffGuard.*?)(?=\ntype [A-Z]|$)', lx_main, flags=re.DOTALL)
+          if m_sniff and not glob.glob("option/*sniff_guard*.go"):
               pkg_badopt = "github.com" + "/sagernet/sing/common/json/badoption"
               header = f'package option\n\nimport (\n\t"time"\n\n\t"{pkg_badopt}"\n)\n\n'
               with open("option/lx_sniff_guard_types.go", "w") as f:
-                  f.write(header + "\n\n".join(sniff_types) + "\n")
-              print("Generated option/lx_sniff_guard_types.go")
+                  f.write(header + m_sniff.group(1) + "\n")
+              print("Extracted complete LXSniffGuard section from option/lx.go")
 
           # C. Daftarkan blank import _ "github.com/sagernet/sing-box/transport/v2rayxhttp" di transport/v2ray/ atau include/
           reg_target = ""
